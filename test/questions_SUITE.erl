@@ -16,6 +16,7 @@ groups() ->
         {all, [parallel], [
             empty,
             empty_answers_noerror_whatever_the_query_rcode,
+            notify_is_not_implemented,
             one_question,
             many_questions
         ]}
@@ -46,6 +47,36 @@ empty_answers_noerror_whatever_the_query_rcode(_) ->
         {stop, #dns_message{qr = true, rc = ?DNS_RCODE_NOERROR}},
         erldns_questions:call(Msg, def_opts())
     ).
+
+notify_is_not_implemented(_) ->
+    Q = #dns_query{name = ~"example.com", type = ?DNS_TYPE_SOA},
+    Soa = #dns_rr{name = ~"example.com", type = ?DNS_TYPE_SOA},
+    Msg = #dns_message{
+        oc = ?DNS_OPCODE_NOTIFY,
+        aa = true,
+        qc = 1,
+        anc = 1,
+        adc = 1,
+        questions = [Q],
+        answers = [Soa],
+        additional = [#dns_optrr{}]
+    },
+    ?assertMatch(
+        {stop, #dns_message{
+            qr = true,
+            aa = false,
+            oc = ?DNS_OPCODE_NOTIFY,
+            rc = ?DNS_RCODE_NOTIMP,
+            qc = 1,
+            anc = 0,
+            adc = 1,
+            questions = [Q],
+            answers = [],
+            additional = [#dns_optrr{}]
+        }},
+        erldns_questions:call(Msg, def_opts())
+    ),
+    assert_no_telemetry_event().
 
 one_question(_) ->
     Q = #dns_query{name = ~"example.com", type = ?DNS_TYPE_ANY},

@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `erldns_resolver` answers from NOERROR whatever RCODE the query carries. NODATA and wildcard
   answers kept the query's RCODE, which RFC 1035 sets only in responses. A query without
   questions gets NOERROR back too.
+- `erldns_questions` answers NOTIMP to any opcode but QUERY. `dns:decode_query/1` lets NOTIFY
+  through, and the pipeline resolved it as a standard query.
 
 ## v13.2.0
 

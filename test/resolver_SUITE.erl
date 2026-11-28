@@ -37,7 +37,13 @@ all() ->
 
 -spec groups() -> [ct_suite:ct_group_def()].
 groups() ->
-    [{wire, [], [wire_any_is_minimal_over_udp_only, pipeline_answers_noerror_whatever_the_query_rcode]}].
+    [
+        {wire, [], [
+            wire_any_is_minimal_over_udp_only,
+            pipeline_answers_noerror_whatever_the_query_rcode,
+            notify_is_not_implemented_over_udp
+        ]}
+    ].
 
 -spec init_per_group(ct_suite:ct_groupname(), ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_group(wire, Config) ->
@@ -785,6 +791,21 @@ pipeline_answers_noerror_whatever_the_query_rcode(Config) ->
     Call = fun(RC) -> erpc:call(Node, erldns_pipeline, call, [Query(RC), Opts]) end,
     ?assertMatch(#dns_message{aa = true, rc = ?DNS_RCODE_NOERROR}, Call(?DNS_RCODE_NXDOMAIN)),
     ?assertMatch(#dns_message{aa = true, rc = ?DNS_RCODE_NOERROR}, Call(?DNS_RCODE_NOERROR)).
+
+%% A NOTIFY gets NOTIMP, and a standard query for the name still gets its answer.
+notify_is_not_implemented_over_udp(Config) ->
+    Udp = [{transport, udp} | Config],
+    Question = [#dns_query{name = <<"host.", ?ANY_ZONE/binary>>, type = ?DNS_TYPE_A}],
+    Notify = #dns_message{id = 1, oc = ?DNS_OPCODE_NOTIFY, aa = true, qc = 1, questions = Question},
+    ?assertMatch(
+        #dns_message{oc = ?DNS_OPCODE_NOTIFY, rc = ?DNS_RCODE_NOTIMP, answers = []},
+        app_helper:exchange(Udp, Notify)
+    ),
+    Query = #dns_message{id = 2, qc = 1, questions = Question},
+    ?assertMatch(
+        #dns_message{oc = ?DNS_OPCODE_QUERY, rc = ?DNS_RCODE_NOERROR, answers = [_ | _]},
+        app_helper:exchange(Udp, Query)
+    ).
 
 %% Drive the resolver pipe the way the pipeline does, so `complete_response/1' runs.
 resolve(QName, QType) ->

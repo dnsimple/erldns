@@ -3,6 +3,9 @@
 Remove all redundant questions from a DNS message,
 and parses the first question into a list of labels.
 
+Answers NOTIMP to any opcode but QUERY, such as the NOTIFY that `dns:decode_query/1`
+lets through: erldns serves standard queries only.
+
 ## Telemetry events
 
 ### `[erldns, pipeline, questions]`
@@ -22,6 +25,8 @@ Emitted when the questions pipe trims multiple questions down to one
 
 -doc "`c:erldns_pipeline:call/2` callback.".
 -spec call(dns:message(), erldns_pipeline:opts()) -> erldns_pipeline:return().
+call(#dns_message{oc = OC} = Msg, _) when OC =/= ?DNS_OPCODE_QUERY ->
+    {stop, notimp(Msg)};
 call(#dns_message{qc = 0} = Msg, _) ->
     {stop, Msg#dns_message{qr = true, rc = ?DNS_RCODE_NOERROR}};
 call(#dns_message{qc = 1, questions = [#dns_query{name = Name, type = Type}]} = Msg, Opts) ->
@@ -38,3 +43,22 @@ call(#dns_message{questions = [#dns_query{} = Q1 | Rest]} = Msg, #{host := Host}
     Msg1 = Msg#dns_message{qc = 1, questions = [Q1]},
     Opts1 = Opts#{query_name := LName, query_labels := LLabels, query_type := Q1#dns_query.type},
     {Msg1, Opts1}.
+
+%% The pipeline stops here, so the header counts are set too; only the OPT RR is kept.
+-spec notimp(dns:message()) -> dns:message().
+notimp(#dns_message{additional = Additional} = Msg) ->
+    OptRRs = [OptRR || #dns_optrr{} = OptRR <- Additional],
+    Msg#dns_message{
+        qr = true,
+        aa = false,
+        tc = false,
+        ra = false,
+        ad = false,
+        rc = ?DNS_RCODE_NOTIMP,
+        anc = 0,
+        auc = 0,
+        adc = length(OptRRs),
+        answers = [],
+        authority = [],
+        additional = OptRRs
+    }.
