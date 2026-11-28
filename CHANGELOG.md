@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.3.0
+
+### Added
+
+- `erldns_questions` emits `[erldns, pipeline, notimp]`, with the opcode, when it answers NOTIMP,
+  and `[erldns, pipeline, query_rcode]`, with the RCODE, when a query carries one. It resets that
+  RCODE to NOERROR, so every later pipe starts from NOERROR.
+
+### Fixed
+
+- `erldns_resolver` answers from NOERROR whatever RCODE the query carries. NODATA and wildcard
+  answers kept the query's RCODE, which RFC 1035 sets only in responses. A query without
+  questions gets NOERROR back too.
+- `erldns_questions` answers NOTIMP to any opcode but QUERY. `dns:decode_query/1` lets NOTIFY
+  through, and the pipeline resolved it as a standard query.
+- TCP and TLS answers over 65535 bytes, the most their 16-bit length prefix holds, are truncated
+  with TC set instead of going out with a wrapped length.
+- `[erldns, request, error]` carries `transport` again for a packet that fails decoding and for a
+  UDP worker's exception, as documented. Since v10.5.3 only the log line had it.
+- The listeners log a packet `dns:decode_query/1` rejects at warning, not error: the client got it
+  wrong, and `[erldns, request, error]` counts it. Exceptions inside a listener stay at error.
+
 ## v13.2.0
 
 ### Added

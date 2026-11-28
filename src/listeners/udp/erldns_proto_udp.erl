@@ -187,9 +187,10 @@ handle_decoded(Socket, IpAddr, Port, TS0, {notimp, #dns_message{} = Msg, _}) ->
     Metadata = #{reason => notimp, message => Msg, monotonic_time => TS0},
     raise_event(warning, Metadata),
     handle_pipeline_response(Socket, IpAddr, Port, TS0, Msg);
+%% A packet the client got wrong, not a failure of ours: the event counts it, the log is a warning.
 handle_decoded(_, _, _, TS0, {Error, Msg, Bin}) ->
     Metadata = #{reason => Error, message => Msg, binary => Bin, monotonic_time => TS0},
-    raise_event(error, Metadata).
+    raise_event(warning, Metadata).
 
 -spec handle_pipeline_response(Socket, IpAddr, Port, TS, PipeResult) -> ok when
     PipeResult :: erldns_pipeline:result(),
@@ -214,14 +215,9 @@ handle_pipeline_response(Socket, IpAddr, Port, TS0, #dns_message{} = Response) -
     measure_time(Response, EncodedResponse, TS0).
 
 -compile({inline, [raise_event/2]}).
-raise_event(info, Metadata) ->
-    ?LOG_INFO(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
-    telemetry:execute([erldns, request, error], #{count => 1}, Metadata);
-raise_event(warning, Metadata) ->
-    ?LOG_WARNING(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
-    telemetry:execute([erldns, request, error], #{count => 1}, Metadata);
-raise_event(error, Metadata) ->
-    ?LOG_ERROR(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
+raise_event(Level, Metadata0) ->
+    Metadata = Metadata0#{transport => udp},
+    ?LOG(Level, Metadata#{what => transport_error}, ?LOG_METADATA),
     telemetry:execute([erldns, request, error], #{count => 1}, Metadata).
 
 measure_time(Response, EncodedResponse, TS0) ->

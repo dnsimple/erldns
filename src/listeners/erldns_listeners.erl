@@ -50,9 +50,12 @@ count := non_neg_integer()
 ```erlang
 transport := udp | tcp
 kind => exit | error | throw
-reason => term()
+reason => dns:decode_error() | term()
+message => dns:message() | undefined
 stacktrace => [term()]
 ```
+A packet `dns:decode_query/1` rejects carries its `t:dns:decode_error/0` as `reason` and what was
+decoded as `message`; an exception carries `kind`, `reason` and `stacktrace`.
 
 ### `[erldns, request, timeout]`
 - Measurements:

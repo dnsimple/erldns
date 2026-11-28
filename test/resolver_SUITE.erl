@@ -31,12 +31,19 @@ all() ->
         any_over_udp_is_answered_with_an_hinfo,
         any_keeps_the_cname_or_the_hinfo_of_the_name,
         minimal_any_is_configured_per_transport,
+        answers_start_from_noerror_whatever_the_query_rcode,
         {group, wire}
     ].
 
 -spec groups() -> [ct_suite:ct_group_def()].
 groups() ->
-    [{wire, [], [wire_any_is_minimal_over_udp_only]}].
+    [
+        {wire, [], [
+            wire_any_is_minimal_over_udp_only,
+            pipeline_answers_noerror_whatever_the_query_rcode,
+            notify_is_not_implemented_over_udp
+        ]}
+    ].
 
 -spec init_per_group(ct_suite:ct_groupname(), ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_group(wire, Config) ->
@@ -746,13 +753,73 @@ wire_any_is_minimal_over_udp_only(Config) ->
     ),
     ?assertEqual(Full, app_helper:exchange(Tcp, Query)).
 
+%% A NODATA, a wildcard answer and a wildcard NODATA kept the query's RCODE.
+answers_start_from_noerror_whatever_the_query_rcode(_) ->
+    Zone = put_any_zone(),
+    Host = <<"host.", Zone/binary>>,
+    Wild = <<"x.wild.", Zone/binary>>,
+    Cases = [
+        {Host, ?DNS_TYPE_A}, {Host, ?DNS_TYPE_TXT}, {Wild, ?DNS_TYPE_A}, {Wild, ?DNS_TYPE_TXT}
+    ],
+    [
+        ?assertMatch(
+            #dns_message{aa = true, rc = ?DNS_RCODE_NOERROR},
+            resolve_with_rcode(Name, Type, RC),
+            {Name, Type, RC}
+        )
+     || {Name, Type} <- Cases, RC <- [?DNS_RCODE_NXDOMAIN, ?DNS_RCODE_REFUSED]
+    ],
+    ?assertMatch(
+        #dns_message{rc = ?DNS_RCODE_NXDOMAIN},
+        resolve_with_rcode(<<"nx.", Zone/binary>>, ?DNS_TYPE_A, ?DNS_RCODE_NOERROR)
+    ).
+
+%% The same through the whole pipeline.
+pipeline_answers_noerror_whatever_the_query_rcode(Config) ->
+    Node = app_helper:get_node(Config),
+    Query = fun(RC) ->
+        #dns_message{
+            id = 1,
+            rc = RC,
+            qc = 1,
+            adc = 1,
+            questions = [#dns_query{name = <<"host.", ?ANY_ZONE/binary>>, type = ?DNS_TYPE_TXT}],
+            additional = [#dns_optrr{udp_payload_size = 1232}]
+        }
+    end,
+    Opts = #{transport => udp, host => {127, 0, 0, 1}, port => 53, monotonic_time => 0},
+    Call = fun(RC) -> erpc:call(Node, erldns_pipeline, call, [Query(RC), Opts]) end,
+    ?assertMatch(#dns_message{aa = true, rc = ?DNS_RCODE_NOERROR}, Call(?DNS_RCODE_NXDOMAIN)),
+    ?assertMatch(#dns_message{aa = true, rc = ?DNS_RCODE_NOERROR}, Call(?DNS_RCODE_NOERROR)).
+
+%% A NOTIFY gets NOTIMP, and a standard query for the name still gets its answer.
+notify_is_not_implemented_over_udp(Config) ->
+    Udp = [{transport, udp} | Config],
+    Question = [#dns_query{name = <<"host.", ?ANY_ZONE/binary>>, type = ?DNS_TYPE_A}],
+    Notify = #dns_message{id = 1, oc = ?DNS_OPCODE_NOTIFY, aa = true, qc = 1, questions = Question},
+    ?assertMatch(
+        #dns_message{oc = ?DNS_OPCODE_NOTIFY, rc = ?DNS_RCODE_NOTIMP, answers = []},
+        app_helper:exchange(Udp, Notify)
+    ),
+    Query = #dns_message{id = 2, qc = 1, questions = Question},
+    ?assertMatch(
+        #dns_message{oc = ?DNS_OPCODE_QUERY, rc = ?DNS_RCODE_NOERROR, answers = [_ | _]},
+        app_helper:exchange(Udp, Query)
+    ).
+
 %% Drive the resolver pipe the way the pipeline does, so `complete_response/1' runs.
 resolve(QName, QType) ->
     resolve(QName, QType, udp).
 
 resolve(QName, QType, Transport) ->
+    resolve(QName, QType, Transport, ?DNS_RCODE_NOERROR).
+
+resolve_with_rcode(QName, QType, RC) ->
+    resolve(QName, QType, udp, RC).
+
+resolve(QName, QType, Transport, RC) ->
     Msg = #dns_message{
-        questions = [#dns_query{name = QName, type = QType}], additional = [#dns_optrr{}]
+        rc = RC, questions = [#dns_query{name = QName, type = QType}], additional = [#dns_optrr{}]
     },
     Opts = erldns_resolver:prepare(#{
         resolved => false,

@@ -74,6 +74,7 @@ tcp_tls_tests() ->
         load_shedding_max_number_of_connections,
         packet_arrives_in_pieces,
         pipelining_requests,
+        answer_over_64k_is_truncated,
         max_workers_send_one_by_one,
         max_workers_single_send,
         max_workers_fragmented
@@ -715,7 +716,9 @@ udp_trailing_garbage_raises_error_returns_correct_answer(Config) ->
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
     Response = request_response(udp, Socket, PacketWithGarbage, Port),
     ?assertMatch(#dns_message{}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch(
+        {error, _, #{transport := udp, reason := trailing_garbage}}, assert_telemetry_event(error)
+    ).
 
 udp_notimp_raises_error_returns_notimp(Config) ->
     Packet = packet_notimp(),
@@ -723,14 +726,16 @@ udp_notimp_raises_error_returns_notimp(Config) ->
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
     Response = request_response(udp, Socket, Packet, Port),
     ?assertMatch(#dns_message{rc = ?DNS_RCODE_NOTIMP}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch({error, _, #{transport := udp, reason := notimp}}, assert_telemetry_event(error)).
 
 udp_not_a_question_raises_error_returns_nothing(Config) ->
     Packet = packet_not_a_question(),
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, udp, error, [fun bad_record/2]),
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
+    ok = capture_transport_errors(?FUNCTION_NAME),
     ok = gen_udp:send(Socket, {127, 0, 0, 1}, Port, Packet),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := udp, reason := formerr}}, assert_telemetry_event(error)),
+    assert_logged_at(warning, formerr),
     {error, timeout} = recv_data(udp, Socket, 65535, 100).
 
 tcp_not_a_question_raises_error_returns_nothing(Config) ->
@@ -739,8 +744,10 @@ tcp_not_a_question_raises_error_returns_nothing(Config) ->
     CustomOpts = #{idle_timeout_ms => 100},
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, Transport, error, [], CustomOpts),
     Socket1 = connect_socket(Transport, {127, 0, 0, 1}, Port),
+    ok = capture_transport_errors(?FUNCTION_NAME),
     send_data(Transport, Socket1, [<<(byte_size(Packet)):16>>, Packet]),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := tcp, reason := formerr}}, assert_telemetry_event(error)),
+    assert_logged_at(warning, formerr),
     {error, _} = recv_data(Transport, Socket1, 0, 100).
 
 tcp_ignore_bad_packet(Config) ->
@@ -749,7 +756,7 @@ tcp_ignore_bad_packet(Config) ->
     Socket1 = connect_socket(Transport, {127, 0, 0, 1}, Port),
     Payload = [<<50:16>>, <<256:400>>],
     send_data(Transport, Socket1, Payload),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := tcp}}, assert_telemetry_event(error)),
     {error, _} = recv_data(Transport, Socket1, 0, 100).
 
 tcp_notimp_raises_error_returns_notimp(Config) ->
@@ -759,7 +766,7 @@ tcp_notimp_raises_error_returns_notimp(Config) ->
     Socket = connect_socket(Transport, {127, 0, 0, 1}, Port),
     Response = request_response(Transport, Socket, Packet, Port),
     ?assertMatch(#dns_message{rc = ?DNS_RCODE_NOTIMP}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch({error, _, #{transport := tcp, reason := notimp}}, assert_telemetry_event(error)).
 
 %% Test that TCP/TLS listener handles pipeline halt correctly with RFC7766.
 %% When the pipeline returns 'halt', the request is not processed but the
@@ -938,6 +945,24 @@ pipelining_requests(Config) ->
     Responses = receive_streamed_responses(Socket, Transport, 5, 5000, <<>>),
     ?assertEqual(5, length(Responses), Responses),
     [?assertMatch(#dns_message{}, R, R) || R <- Responses].
+
+%% An answer over 65535 bytes, the most the 16-bit length prefix holds, comes back truncated.
+answer_over_64k_is_truncated(Config) ->
+    Packet = packet(),
+    Transport = proplists:get_value(transport, Config),
+    #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, Transport, timeout, [fun huge_answer/2]),
+    Socket = connect_socket(Transport, {127, 0, 0, 1}, Port),
+    [send_data(Transport, Socket, [<<(byte_size(Packet)):16>>, Packet]) || _ <- lists:seq(1, 2)],
+    Responses = receive_streamed_responses(Socket, Transport, 2, 5000, <<>>),
+    %% The RRset doesn't fit whole, so it's left out (RFC 2181 §9)
+    ?assertMatch(
+        [
+            #dns_message{tc = true, qc = 1, anc = 0, answers = []},
+            #dns_message{tc = true, qc = 1, anc = 0, answers = []}
+        ],
+        Responses
+    ),
+    close_socket(Transport, Socket).
 
 %% Test that max_concurrent_queries limit queues requests instead of dropping them.
 %% They are processed as workers become available, not dropped.
@@ -1211,6 +1236,25 @@ assert_no_telemetry_event() ->
         ok
     end.
 
+%% Forward the `transport_error' reports of the case's peer to this process, with their level.
+capture_transport_errors(Case) ->
+    erpc:call(get(node), logger, add_handler, [Case, ?MODULE, #{config => #{pid => self()}}]).
+
+%% `logger_handler' callback for `capture_transport_errors/1'.
+log(#{level := Level, msg := {report, #{what := transport_error} = Report}}, #{config := Config}) ->
+    #{pid := Pid} = Config,
+    Pid ! {transport_error, Level, Report},
+    ok;
+log(_, _) ->
+    ok.
+
+assert_logged_at(Level, Reason) ->
+    receive
+        {transport_error, Logged, #{reason := Reason}} -> ?assertEqual(Level, Logged)
+    after 5000 ->
+        ct:fail("No transport_error logged for ~p", [Reason])
+    end.
+
 pause_pipe(A, _) ->
     timer:sleep(?PAUSE_PIPE_TIMEOUT),
     A.
@@ -1232,6 +1276,12 @@ halting_pipe(_, _) ->
 
 bad_record(A, _) ->
     A#dns_message{authority = [#dns_query{}]}.
+
+%% 300 TXT records of 268 bytes each: about 80 KB encoded.
+huge_answer(A, _) ->
+    Txt = #dns_rrdata_txt{txt = [binary:copy(~"a", 255)]},
+    RR = #dns_rr{name = ~"example.com", type = ?DNS_TYPE_TXT, ttl = 60, data = Txt},
+    A#dns_message{qr = true, aa = true, anc = 300, answers = lists:duplicate(300, RR)}.
 
 bombard_udp_fun(Port) ->
     Packet = packet(),
