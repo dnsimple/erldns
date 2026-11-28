@@ -74,6 +74,7 @@ tcp_tls_tests() ->
         load_shedding_max_number_of_connections,
         packet_arrives_in_pieces,
         pipelining_requests,
+        answer_over_64k_is_truncated,
         max_workers_send_one_by_one,
         max_workers_single_send,
         max_workers_fragmented
@@ -939,6 +940,24 @@ pipelining_requests(Config) ->
     ?assertEqual(5, length(Responses), Responses),
     [?assertMatch(#dns_message{}, R, R) || R <- Responses].
 
+%% An answer over 65535 bytes, the most the 16-bit length prefix holds, comes back truncated.
+answer_over_64k_is_truncated(Config) ->
+    Packet = packet(),
+    Transport = proplists:get_value(transport, Config),
+    #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, Transport, timeout, [fun huge_answer/2]),
+    Socket = connect_socket(Transport, {127, 0, 0, 1}, Port),
+    [send_data(Transport, Socket, [<<(byte_size(Packet)):16>>, Packet]) || _ <- lists:seq(1, 2)],
+    Responses = receive_streamed_responses(Socket, Transport, 2, 5000, <<>>),
+    %% The RRset doesn't fit whole, so it's left out (RFC 2181 §9)
+    ?assertMatch(
+        [
+            #dns_message{tc = true, qc = 1, anc = 0, answers = []},
+            #dns_message{tc = true, qc = 1, anc = 0, answers = []}
+        ],
+        Responses
+    ),
+    close_socket(Transport, Socket).
+
 %% Test that max_concurrent_queries limit queues requests instead of dropping them.
 %% They are processed as workers become available, not dropped.
 %% 1. All requests eventually complete (none are dropped)
@@ -1232,6 +1251,12 @@ halting_pipe(_, _) ->
 
 bad_record(A, _) ->
     A#dns_message{authority = [#dns_query{}]}.
+
+%% 300 TXT records of 268 bytes each: about 80 KB encoded.
+huge_answer(A, _) ->
+    Txt = #dns_rrdata_txt{txt = [binary:copy(~"a", 255)]},
+    RR = #dns_rr{name = ~"example.com", type = ?DNS_TYPE_TXT, ttl = 60, data = Txt},
+    A#dns_message{qr = true, aa = true, anc = 300, answers = lists:duplicate(300, RR)}.
 
 bombard_udp_fun(Port) ->
     Packet = packet(),

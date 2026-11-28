@@ -5,6 +5,7 @@
 -include_lib("dns_erlang/include/dns.hrl").
 
 -define(MIN_HEAP_SIZE, 650).
+-define(MAX_TCP_MESSAGE_SIZE, 65535).
 -define(LOG_METADATA, #{domain => [erldns, listeners]}).
 
 -export([start_link/6]).
@@ -76,7 +77,7 @@ handle_decoded({Error, Msg, Bin}, TS0, _, _, _, _) ->
 handle_pipeline_response(halt, _, _, _) ->
     ok;
 handle_pipeline_response(#dns_message{} = Response, TS0, Socket, SocketType) ->
-    EncodedResponse = erldns_encoder:encode_message(Response),
+    EncodedResponse = encode_response(Response),
     Payload = [<<(byte_size(EncodedResponse)):16>>, EncodedResponse],
     ok = send_data(Socket, SocketType, Payload),
     measure_time(Response, TS0, EncodedResponse);
@@ -86,6 +87,16 @@ handle_pipeline_response({suspend, Continuation}, TS0, Socket, SocketType) ->
 handle_pipeline_response(Continuation, TS0, Socket, SocketType) ->
     FinalResponse = erldns_pipeline:resume_pipeline(Continuation),
     handle_pipeline_response(FinalResponse, TS0, Socket, SocketType).
+
+%% The 16-bit length prefix holds at most 65535, so a longer answer is truncated with TC set.
+-spec encode_response(dns:message()) -> dns:message_bin().
+encode_response(Response) ->
+    case erldns_encoder:encode_message(Response, #{max_size => ?MAX_TCP_MESSAGE_SIZE}) of
+        {truncated, Enc, _TsigMac, #dns_message{}} -> Enc;
+        {truncated, Enc, #dns_message{}} -> Enc;
+        {Enc, _TsigMac} -> Enc;
+        Enc -> Enc
+    end.
 
 -spec send_data(erldns_proto_tcp:socket(), erldns_proto_tcp:socket_type(), iodata()) ->
     ok | {error, term()}.

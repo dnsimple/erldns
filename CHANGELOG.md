@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   questions gets NOERROR back too.
 - `erldns_questions` answers NOTIMP to any opcode but QUERY. `dns:decode_query/1` lets NOTIFY
   through, and the pipeline resolved it as a standard query.
+- TCP and TLS answers over 65535 bytes, the most their 16-bit length prefix holds, are truncated
+  with TC set instead of going out with a wrapped length.
 
 ## v13.2.0
 
