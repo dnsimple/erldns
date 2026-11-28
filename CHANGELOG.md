@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.3.0
+
 ### Added
 
 - `erldns_questions` emits `[erldns, pipeline, notimp]`, with the opcode, when it answers NOTIMP,
