@@ -716,7 +716,9 @@ udp_trailing_garbage_raises_error_returns_correct_answer(Config) ->
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
     Response = request_response(udp, Socket, PacketWithGarbage, Port),
     ?assertMatch(#dns_message{}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch(
+        {error, _, #{transport := udp, reason := trailing_garbage}}, assert_telemetry_event(error)
+    ).
 
 udp_notimp_raises_error_returns_notimp(Config) ->
     Packet = packet_notimp(),
@@ -724,14 +726,14 @@ udp_notimp_raises_error_returns_notimp(Config) ->
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
     Response = request_response(udp, Socket, Packet, Port),
     ?assertMatch(#dns_message{rc = ?DNS_RCODE_NOTIMP}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch({error, _, #{transport := udp, reason := notimp}}, assert_telemetry_event(error)).
 
 udp_not_a_question_raises_error_returns_nothing(Config) ->
     Packet = packet_not_a_question(),
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, udp, error, [fun bad_record/2]),
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
     ok = gen_udp:send(Socket, {127, 0, 0, 1}, Port, Packet),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := udp, reason := formerr}}, assert_telemetry_event(error)),
     {error, timeout} = recv_data(udp, Socket, 65535, 100).
 
 tcp_not_a_question_raises_error_returns_nothing(Config) ->
@@ -741,7 +743,7 @@ tcp_not_a_question_raises_error_returns_nothing(Config) ->
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, Transport, error, [], CustomOpts),
     Socket1 = connect_socket(Transport, {127, 0, 0, 1}, Port),
     send_data(Transport, Socket1, [<<(byte_size(Packet)):16>>, Packet]),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := tcp, reason := formerr}}, assert_telemetry_event(error)),
     {error, _} = recv_data(Transport, Socket1, 0, 100).
 
 tcp_ignore_bad_packet(Config) ->
@@ -750,7 +752,7 @@ tcp_ignore_bad_packet(Config) ->
     Socket1 = connect_socket(Transport, {127, 0, 0, 1}, Port),
     Payload = [<<50:16>>, <<256:400>>],
     send_data(Transport, Socket1, Payload),
-    assert_telemetry_event(error),
+    ?assertMatch({error, _, #{transport := tcp}}, assert_telemetry_event(error)),
     {error, _} = recv_data(Transport, Socket1, 0, 100).
 
 tcp_notimp_raises_error_returns_notimp(Config) ->
@@ -760,7 +762,7 @@ tcp_notimp_raises_error_returns_notimp(Config) ->
     Socket = connect_socket(Transport, {127, 0, 0, 1}, Port),
     Response = request_response(Transport, Socket, Packet, Port),
     ?assertMatch(#dns_message{rc = ?DNS_RCODE_NOTIMP}, Response),
-    assert_telemetry_event(error).
+    ?assertMatch({error, _, #{transport := tcp, reason := notimp}}, assert_telemetry_event(error)).
 
 %% Test that TCP/TLS listener handles pipeline halt correctly with RFC7766.
 %% When the pipeline returns 'halt', the request is not processed but the

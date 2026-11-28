@@ -106,11 +106,9 @@ send_data(Socket, ssl, Data) ->
     ssl:send(Socket, Data).
 
 -compile({inline, [raise_event/2]}).
-raise_event(warning, Metadata) ->
-    ?LOG_WARNING(Metadata#{what => transport_error, transport => tcp}, ?LOG_METADATA),
-    telemetry:execute([erldns, request, error], #{count => 1}, Metadata);
-raise_event(error, Metadata) ->
-    ?LOG_ERROR(Metadata#{what => transport_error, transport => tcp}, ?LOG_METADATA),
+raise_event(Level, Metadata0) ->
+    Metadata = Metadata0#{transport => tcp},
+    ?LOG(Level, Metadata#{what => transport_error}, ?LOG_METADATA),
     telemetry:execute([erldns, request, error], #{count => 1}, Metadata).
 
 -spec measure_time(dns:message(), erldns_proto_tcp:ts(), binary()) -> ok.

@@ -214,14 +214,9 @@ handle_pipeline_response(Socket, IpAddr, Port, TS0, #dns_message{} = Response) -
     measure_time(Response, EncodedResponse, TS0).
 
 -compile({inline, [raise_event/2]}).
-raise_event(info, Metadata) ->
-    ?LOG_INFO(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
-    telemetry:execute([erldns, request, error], #{count => 1}, Metadata);
-raise_event(warning, Metadata) ->
-    ?LOG_WARNING(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
-    telemetry:execute([erldns, request, error], #{count => 1}, Metadata);
-raise_event(error, Metadata) ->
-    ?LOG_ERROR(Metadata#{what => transport_error, transport => udp}, ?LOG_METADATA),
+raise_event(Level, Metadata0) ->
+    Metadata = Metadata0#{transport => udp},
+    ?LOG(Level, Metadata#{what => transport_error}, ?LOG_METADATA),
     telemetry:execute([erldns, request, error], #{count => 1}, Metadata).
 
 measure_time(Response, EncodedResponse, TS0) ->

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through, and the pipeline resolved it as a standard query.
 - TCP and TLS answers over 65535 bytes, the most their 16-bit length prefix holds, are truncated
   with TC set instead of going out with a wrapped length.
+- `[erldns, request, error]` carries `transport` again for a packet that fails decoding and for a
+  UDP worker's exception, as documented. Since v10.5.3 only the log line had it.
 
 ## v13.2.0
 
