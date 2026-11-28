@@ -4,7 +4,8 @@ Remove all redundant questions from a DNS message,
 and parses the first question into a list of labels.
 
 Answers NOTIMP to any opcode but QUERY, such as the NOTIFY that `dns:decode_query/1`
-lets through: erldns serves standard queries only.
+lets through: erldns serves standard queries only. A query that carries an RCODE has it reset
+to NOERROR, as RFC 1035 §4.1.1 sets RCODE only in responses.
 
 ## Telemetry events
 
@@ -15,6 +16,20 @@ Emitted when the questions pipe trims multiple questions down to one
 
 - **Measurements:** `#{count => non_neg_integer()}` — number of questions removed
 - **Metadata:** `#{host => host(), questions => [dns:query()]}`
+
+### `[erldns, pipeline, notimp]`
+
+Emitted when the pipe answers NOTIMP to an opcode other than QUERY.
+
+- **Measurements:** `#{count => 1}`
+- **Metadata:** `#{opcode => dns:opcode()}`
+
+### `[erldns, pipeline, query_rcode]`
+
+Emitted when a query carries an RCODE other than NOERROR, before the pipe resets it.
+
+- **Measurements:** `#{count => 1}`
+- **Metadata:** `#{rcode => dns:rcode()}`
 """.
 
 -include_lib("dns_erlang/include/dns.hrl").
@@ -26,9 +41,13 @@ Emitted when the questions pipe trims multiple questions down to one
 -doc "`c:erldns_pipeline:call/2` callback.".
 -spec call(dns:message(), erldns_pipeline:opts()) -> erldns_pipeline:return().
 call(#dns_message{oc = OC} = Msg, _) when OC =/= ?DNS_OPCODE_QUERY ->
+    telemetry:execute([erldns, pipeline, notimp], #{count => 1}, #{opcode => OC}),
     {stop, notimp(Msg)};
+call(#dns_message{rc = RC} = Msg, Opts) when RC =/= ?DNS_RCODE_NOERROR ->
+    telemetry:execute([erldns, pipeline, query_rcode], #{count => 1}, #{rcode => RC}),
+    call(Msg#dns_message{rc = ?DNS_RCODE_NOERROR}, Opts);
 call(#dns_message{qc = 0} = Msg, _) ->
-    {stop, Msg#dns_message{qr = true, rc = ?DNS_RCODE_NOERROR}};
+    {stop, Msg#dns_message{qr = true}};
 call(#dns_message{qc = 1, questions = [#dns_query{name = Name, type = Type}]} = Msg, Opts) ->
     LName = dns_domain:to_lower(Name),
     LLabels = dns_domain:split(LName),

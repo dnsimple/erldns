@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+### Added
+
+- `erldns_questions` emits `[erldns, pipeline, notimp]`, with the opcode, when it answers NOTIMP,
+  and `[erldns, pipeline, query_rcode]`, with the RCODE, when a query carries one. It resets that
+  RCODE to NOERROR, so every later pipe starts from NOERROR.
+
 ### Fixed
 
 - `erldns_resolver` answers from NOERROR whatever RCODE the query carries. NODATA and wildcard
