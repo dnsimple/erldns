@@ -23,7 +23,7 @@ Emitted when the questions pipe trims multiple questions down to one
 -doc "`c:erldns_pipeline:call/2` callback.".
 -spec call(dns:message(), erldns_pipeline:opts()) -> erldns_pipeline:return().
 call(#dns_message{qc = 0} = Msg, _) ->
-    {stop, Msg#dns_message{qr = true}};
+    {stop, Msg#dns_message{qr = true, rc = ?DNS_RCODE_NOERROR}};
 call(#dns_message{qc = 1, questions = [#dns_query{name = Name, type = Type}]} = Msg, Opts) ->
     LName = dns_domain:to_lower(Name),
     LLabels = dns_domain:split(LName),

@@ -12,7 +12,14 @@ all() ->
 
 -spec groups() -> [ct_suite:ct_group_def()].
 groups() ->
-    [{all, [parallel], [empty, one_question, many_questions]}].
+    [
+        {all, [parallel], [
+            empty,
+            empty_answers_noerror_whatever_the_query_rcode,
+            one_question,
+            many_questions
+        ]}
+    ].
 
 -spec init_per_suite(ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_suite(Config) ->
@@ -32,6 +39,13 @@ empty(_) ->
     Msg = #dns_message{},
     ?assertMatch({stop, #dns_message{}}, erldns_questions:call(Msg, def_opts())),
     assert_no_telemetry_event().
+
+empty_answers_noerror_whatever_the_query_rcode(_) ->
+    Msg = #dns_message{rc = ?DNS_RCODE_NXDOMAIN},
+    ?assertMatch(
+        {stop, #dns_message{qr = true, rc = ?DNS_RCODE_NOERROR}},
+        erldns_questions:call(Msg, def_opts())
+    ).
 
 one_question(_) ->
     Q = #dns_query{name = ~"example.com", type = ?DNS_TYPE_ANY},

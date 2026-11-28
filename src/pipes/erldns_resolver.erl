@@ -141,7 +141,8 @@ minimal_any(_, _) ->
     QType :: dns:type(),
     MinimalAny :: false | dns:ttl().
 resolve(Msg0, Zone, QLabels, QName, QType, MinimalAny) ->
-    Msg = Msg0#dns_message{answers = [], authority = []},
+    %% Answers start from NOERROR: NODATA and wildcard answers set no RCODE of their own.
+    Msg = Msg0#dns_message{rc = ?DNS_RCODE_NOERROR, answers = [], authority = []},
     try
         {Msg1, Zonecut} =
             resolve_authoritative(Msg, Zone, QLabels, QName, QType, [], ?MAX_RESOLUTION_DEPTH),

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+### Fixed
+
+- `erldns_resolver` answers from NOERROR whatever RCODE the query carries. NODATA and wildcard
+  answers kept the query's RCODE, which RFC 1035 sets only in responses. A query without
+  questions gets NOERROR back too.
+
 ## v13.2.0
 
 ### Added
