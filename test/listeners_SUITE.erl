@@ -732,8 +732,10 @@ udp_not_a_question_raises_error_returns_nothing(Config) ->
     Packet = packet_not_a_question(),
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, udp, error, [fun bad_record/2]),
     {ok, Socket} = gen_udp:open(0, [binary, {active, false}]),
+    ok = capture_transport_errors(?FUNCTION_NAME),
     ok = gen_udp:send(Socket, {127, 0, 0, 1}, Port, Packet),
     ?assertMatch({error, _, #{transport := udp, reason := formerr}}, assert_telemetry_event(error)),
+    assert_logged_at(warning, formerr),
     {error, timeout} = recv_data(udp, Socket, 65535, 100).
 
 tcp_not_a_question_raises_error_returns_nothing(Config) ->
@@ -742,8 +744,10 @@ tcp_not_a_question_raises_error_returns_nothing(Config) ->
     CustomOpts = #{idle_timeout_ms => 100},
     #{port := Port} = prepare_test(Config, ?FUNCTION_NAME, Transport, error, [], CustomOpts),
     Socket1 = connect_socket(Transport, {127, 0, 0, 1}, Port),
+    ok = capture_transport_errors(?FUNCTION_NAME),
     send_data(Transport, Socket1, [<<(byte_size(Packet)):16>>, Packet]),
     ?assertMatch({error, _, #{transport := tcp, reason := formerr}}, assert_telemetry_event(error)),
+    assert_logged_at(warning, formerr),
     {error, _} = recv_data(Transport, Socket1, 0, 100).
 
 tcp_ignore_bad_packet(Config) ->
@@ -1230,6 +1234,25 @@ assert_no_telemetry_event() ->
             ct:fail("Telemetry event triggered: ~p ~p", [Type, Metadata])
     after 500 ->
         ok
+    end.
+
+%% Forward the `transport_error' reports of the case's peer to this process, with their level.
+capture_transport_errors(Case) ->
+    erpc:call(get(node), logger, add_handler, [Case, ?MODULE, #{config => #{pid => self()}}]).
+
+%% `logger_handler' callback for `capture_transport_errors/1'.
+log(#{level := Level, msg := {report, #{what := transport_error} = Report}}, #{config := Config}) ->
+    #{pid := Pid} = Config,
+    Pid ! {transport_error, Level, Report},
+    ok;
+log(_, _) ->
+    ok.
+
+assert_logged_at(Level, Reason) ->
+    receive
+        {transport_error, Logged, #{reason := Reason}} -> ?assertEqual(Level, Logged)
+    after 5000 ->
+        ct:fail("No transport_error logged for ~p", [Reason])
     end.
 
 pause_pipe(A, _) ->

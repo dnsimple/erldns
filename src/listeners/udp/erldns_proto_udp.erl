@@ -187,9 +187,10 @@ handle_decoded(Socket, IpAddr, Port, TS0, {notimp, #dns_message{} = Msg, _}) ->
     Metadata = #{reason => notimp, message => Msg, monotonic_time => TS0},
     raise_event(warning, Metadata),
     handle_pipeline_response(Socket, IpAddr, Port, TS0, Msg);
+%% A packet the client got wrong, not a failure of ours: the event counts it, the log is a warning.
 handle_decoded(_, _, _, TS0, {Error, Msg, Bin}) ->
     Metadata = #{reason => Error, message => Msg, binary => Bin, monotonic_time => TS0},
-    raise_event(error, Metadata).
+    raise_event(warning, Metadata).
 
 -spec handle_pipeline_response(Socket, IpAddr, Port, TS, PipeResult) -> ok when
     PipeResult :: erldns_pipeline:result(),
