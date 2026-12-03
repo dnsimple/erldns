@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.4.0
+
 ### Added
 
 - The admin API accepts port `0`. Use `ranch:get_port(erldns_admin)` to get the port.
