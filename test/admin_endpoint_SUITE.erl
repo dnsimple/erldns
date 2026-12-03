@@ -30,7 +30,6 @@ groups() ->
 
 -spec init_per_suite(ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_suite(Config0) ->
-    AdminPort = app_helper:reserve_port(),
     FileName = filename:join([code:priv_dir(erldns), "zones/example.com.json"]),
     AppConfig = [
         {erldns, [
@@ -39,11 +38,12 @@ init_per_suite(Config0) ->
             {admin, [
                 {middleware, [example_middleware]},
                 {credentials, {~"username", ~"password"}},
-                {port, AdminPort}
+                {port, 0}
             ]}
         ]}
     ],
     Config = app_helper:start_per_suite(Config0, AppConfig),
+    AdminPort = erpc:call(app_helper:get_node(Config), ranch, get_port, [erldns_admin]),
     [{port, AdminPort} | Config].
 
 -spec end_per_suite(ct_suite:ct_config()) -> term().

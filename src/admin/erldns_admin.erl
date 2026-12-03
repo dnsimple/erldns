@@ -17,8 +17,9 @@ This application will read from your `sys.config` the following example:
 ```
 
 The accepted values are:
-- `port`: an integer between `1` and `65535` indicating the port to listen on
-    (default: `8083` without TLS and `8483` when TLS is enabled).
+- `port`: an integer between `0` and `65535` indicating the port to listen on
+    (default: `8083` without TLS and `8483` when TLS is enabled). With `0`, use
+    `ranch:get_port(erldns_admin)` to get the port.
 - `tls`: `false`, or `{true, SslOpts}` where `SslOpts` is a list of `t:ssl:tls_server_option/0`,
     indicating whether to use TLS (default: `false`).
 - `credentials`: `false` if no authentication is required, or a tuple of `{Username, Password}`
@@ -138,7 +139,7 @@ socket_opts(Port) ->
         os:type()
     ).
 
--spec config_port(env(), false | {true, dynamic()}) -> {ok, 1..65535} | error.
+-spec config_port(env(), false | {true, dynamic()}) -> {ok, 0..65535} | error.
 config_port(Env, MaybeTls) ->
     DefaultPort =
         case MaybeTls of
@@ -146,7 +147,7 @@ config_port(Env, MaybeTls) ->
             _ -> ?DEFAULT_TLS_PORT
         end,
     case proplists:get_value(port, Env, DefaultPort) of
-        Port when is_integer(Port), 0 < Port, Port =< 65535 ->
+        Port when is_integer(Port), 0 =< Port, Port =< 65535 ->
             {ok, Port};
         OtherPort ->
             ?LOG_ERROR(
