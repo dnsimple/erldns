@@ -29,7 +29,7 @@ init_per_suite(Config0) ->
     %% platform splits by family. All acceptors must also share one port for
     %% traffic to spread between them, which `port => 0' cannot give: each
     %% would bind its own.
-    Port = app_helper:reserve_port(),
+    Port = reserve_port(),
     AppConfig = [
         {erldns, [
             {listeners, [
@@ -205,3 +205,9 @@ send_queries(Port) ->
 packet() ->
     Query = #dns_query{name = ~"example.com", type = ?DNS_TYPE_A},
     dns:encode_message(#dns_message{qc = 1, questions = [Query]}).
+
+reserve_port() ->
+    {ok, Socket} = gen_tcp:listen(0, [{active, false}]),
+    {ok, Port} = inet:port(Socket),
+    ok = gen_tcp:close(Socket),
+    Port.

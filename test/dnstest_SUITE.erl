@@ -24,19 +24,23 @@ groups() ->
 
 -spec init_per_suite(ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_suite(Config0) ->
-    %% dnstest queries over both UDP and TCP, so both must land on the same
-    %% port and `port => 0' would give them each a different one.
-    Port = app_helper:reserve_port(),
     AppConfig = [
         {erldns, [
-            {listeners, [#{name => inet_1, ip => {127, 0, 0, 1}, port => Port}]},
+            {listeners, [#{name => inet_1, ip => {127, 0, 0, 1}, port => 0}]},
             {zones, #{path => code:priv_dir(dnstest)}},
             %% dnstest expects conventional answers to ANY, see resolver_SUITE for minimal ones.
             {minimal_any, #{udp => false}}
         ]}
     ],
     Config = app_helper:start_per_suite(Config0, AppConfig),
-    DnsTestConfig = [{dnstest, [{inet4, {127, 0, 0, 1}}, {port, Port}]}],
+    %% The listener's UDP and TCP sockets get a port each.
+    DnsTestConfig = [
+        {dnstest, [
+            {inet4, {127, 0, 0, 1}},
+            {port, app_helper:get_configured_port(Config, inet_1, udp)},
+            {tcp_port, app_helper:get_configured_port(Config, inet_1, tcp)}
+        ]}
+    ],
     application:set_env(DnsTestConfig),
     {ok, _} = application:ensure_all_started([dnstest]),
     Config.
