@@ -32,6 +32,7 @@ all() ->
         any_keeps_the_cname_or_the_hinfo_of_the_name,
         minimal_any_is_configured_per_transport,
         answers_start_from_noerror_whatever_the_query_rcode,
+        later_pipes_get_the_lookup,
         {group, wire}
     ].
 
@@ -65,7 +66,7 @@ resolve_authoritative_host_not_found(_) ->
         authority = Authority = [#dns_rr{name = ~"resolve_auth_no_host.com", type = ?DNS_TYPE_SOA}]
     },
     Msg = #dns_message{questions = [#dns_query{name = ZoneName, type = ?DNS_TYPE_A}]},
-    {A, none} = erldns_resolver:resolve_authoritative(
+    {A, none, _} = erldns_resolver:resolve_authoritative(
         Msg, Z, ZoneLabels, ZoneName, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(true, A#dns_message.aa),
@@ -87,7 +88,7 @@ resolve_authoritative_zone_cut(_) ->
     },
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
     erldns_zone_cache:put_zone(Z),
-    {A, Cut} = erldns_resolver:resolve_authoritative(
+    {A, Cut, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), dns_domain:split(Qname), Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(false, A#dns_message.aa),
@@ -122,7 +123,7 @@ resolve_authoritative_zone_cut_with_cnames(_) ->
     },
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
     erldns_zone_cache:put_zone(Z),
-    {A, Cut} = erldns_resolver:resolve_authoritative(
+    {A, Cut, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), dns_domain:split(Qname), Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(false, A#dns_message.aa),
@@ -178,7 +179,7 @@ resolve_authoritative_zone_cut_with_cname_chain_through_wildcard(_) ->
     ),
     ok = erldns_zone_cache:put_zone(Z),
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
-    {A, Cut} = erldns_resolver:resolve_authoritative(
+    {A, Cut, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), dns_domain:split(Qname), Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(false, A#dns_message.aa),
@@ -207,7 +208,7 @@ any_at_a_wildcard_cname_is_answered_with_the_cname(_) ->
     Z = erldns_zones:build_zone(ZoneName, ~"digest", [soa(ZoneName), Cname, A], []),
     ok = erldns_zone_cache:put_zone(Z),
     Expanded = Cname#dns_rr{name = QName},
-    {Answer, none} = resolve_authoritative(Z, QName, ?DNS_TYPE_ANY),
+    {Answer, none, _} = resolve_authoritative(Z, QName, ?DNS_TYPE_ANY),
     ?assertMatch(#dns_message{aa = true, answers = [Expanded]}, Answer),
     erldns_zone_cache:delete_zone(ZoneName).
 
@@ -253,7 +254,7 @@ resolve_authoritative_zone_cut_with_plain_cname_chain(_) ->
     ),
     ok = erldns_zone_cache:put_zone(Z),
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
-    {A, Cut} = erldns_resolver:resolve_authoritative(
+    {A, Cut, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), dns_domain:split(Qname), Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(false, A#dns_message.aa),
@@ -303,7 +304,7 @@ resolve_authoritative_zone_cut_drops_occluded_cname(_) ->
     ),
     ok = erldns_zone_cache:put_zone(Z),
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
-    {A, Cut} = erldns_resolver:resolve_authoritative(
+    {A, Cut, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), dns_domain:split(Qname), Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(false, A#dns_message.aa),
@@ -360,7 +361,7 @@ resolve_authoritative_self_delegation_trailing_dot_name_mismatch(_) ->
     Pid =
         spawn(fun() ->
             try
-                {R, _} = erldns_resolver:resolve_authoritative(
+                {R, _, _} = erldns_resolver:resolve_authoritative(
                     Msg, cached(Z), QLabels, Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
                 ),
                 Parent ! {ok, R}
@@ -422,7 +423,7 @@ resolve_authoritative_max_depth_returns_servfail(_) ->
     Qname = ~"link0.deep-cname.example",
     QLabels = dns_domain:split(Qname),
     Msg = #dns_message{questions = [#dns_query{name = Qname, type = ?DNS_TYPE_A}]},
-    {Res, none} = erldns_resolver:resolve_authoritative(
+    {Res, none, _} = erldns_resolver:resolve_authoritative(
         Msg, cached(Z), QLabels, Qname, ?DNS_TYPE_A, [], ?MAX_RESOLUTION_DEPTH
     ),
     ?assertEqual(?DNS_RCODE_SERVFAIL, Res#dns_message.rc),
@@ -453,15 +454,15 @@ resolve_authoritative_ds_at_and_below_a_zone_cut(_) ->
     ),
     ok = erldns_zone_cache:put_zone(Z),
     CutLabels = dns_domain:split(Cut),
-    {AtCut, none} = resolve_authoritative(Z, Cut, ?DNS_TYPE_DS),
+    {AtCut, none, _} = resolve_authoritative(Z, Cut, ?DNS_TYPE_DS),
     ?assertMatch(
         #dns_message{aa = true, rc = ?DNS_RCODE_NOERROR, answers = [DS], authority = []}, AtCut
     ),
-    {BelowCut, CutLabels} = resolve_authoritative(Z, Below, ?DNS_TYPE_DS),
+    {BelowCut, CutLabels, _} = resolve_authoritative(Z, Below, ?DNS_TYPE_DS),
     ?assertMatch(
         #dns_message{aa = false, rc = ?DNS_RCODE_NOERROR, answers = [], authority = [NS]}, BelowCut
     ),
-    {Referral, CutLabels} = resolve_authoritative(Z, Cut, ?DNS_TYPE_A),
+    {Referral, CutLabels, _} = resolve_authoritative(Z, Cut, ?DNS_TYPE_A),
     ?assertMatch(#dns_message{aa = false, answers = [], authority = [NS]}, Referral),
     erldns_zone_cache:delete_zone(ZoneName).
 
@@ -478,7 +479,9 @@ resolve_authoritative_nested_zone_cut_refers_to_the_topmost(_) ->
     Inner = Outer#dns_rr{name = ~"sub.delegated.nested-zone-cut.example"},
     Z = erldns_zones:build_zone(ZoneName, ~"digest", [soa(ZoneName), Outer, Inner], []),
     ok = erldns_zone_cache:put_zone(Z),
-    {A, Cut} = resolve_authoritative(Z, ~"www.sub.delegated.nested-zone-cut.example", ?DNS_TYPE_A),
+    {A, Cut, _} = resolve_authoritative(
+        Z, ~"www.sub.delegated.nested-zone-cut.example", ?DNS_TYPE_A
+    ),
     ?assertEqual(dns_domain:split(~"delegated.nested-zone-cut.example"), Cut),
     ?assertMatch(#dns_message{aa = false, answers = [], authority = [Outer]}, A),
     erldns_zone_cache:delete_zone(ZoneName).
@@ -510,6 +513,50 @@ resolve_drops_the_sections_of_the_request(_) ->
     }),
     {Answer, #{zonecut := none}} = erldns_resolver:call(Msg, Opts),
     ?assertMatch(#dns_message{aa = true, answers = [A], authority = []}, Answer),
+    erldns_zone_cache:delete_zone(ZoneName).
+
+%% What the zone holds at the query name is handed to later pipes, a CNAME chain's first name
+%% included; below a zone cut the name is not looked up.
+later_pipes_get_the_lookup(_) ->
+    erldns_zone_cache:start_link(),
+    ZoneName = ~"lookup-opts.example",
+    A = #dns_rr{
+        name = <<"a.", ZoneName/binary>>,
+        type = ?DNS_TYPE_A,
+        ttl = 60,
+        data = #dns_rrdata_a{ip = {192, 0, 2, 1}}
+    },
+    Wild = A#dns_rr{name = <<"*.w.", ZoneName/binary>>},
+    Cname = #dns_rr{
+        name = <<"c.", ZoneName/binary>>,
+        type = ?DNS_TYPE_CNAME,
+        ttl = 60,
+        data = #dns_rrdata_cname{dname = <<"a.", ZoneName/binary>>}
+    },
+    Cut = #dns_rr{
+        name = <<"sub.", ZoneName/binary>>,
+        type = ?DNS_TYPE_NS,
+        ttl = 60,
+        data = #dns_rrdata_ns{dname = ~"ns.elsewhere.example"}
+    },
+    Z = erldns_zones:build_zone(ZoneName, ~"digest", [soa(ZoneName), A, Wild, Cname, Cut], []),
+    ok = erldns_zone_cache:put_zone(Z),
+    Lookup = fun(Prefix) ->
+        QName = <<Prefix/binary, ZoneName/binary>>,
+        Msg = #dns_message{questions = [#dns_query{name = QName, type = ?DNS_TYPE_A}]},
+        Opts = erldns_resolver:prepare(#{
+            resolved => false, query_labels => dns_domain:split(QName), query_type => ?DNS_TYPE_A
+        }),
+        {_, #{query_name_lookup := Found}} = erldns_resolver:call(Msg, Opts),
+        Found
+    end,
+    ?assertEqual({exact, [A]}, Lookup(~"a.")),
+    ?assertEqual(nxdomain, Lookup(~"nope.")),
+    ?assertMatch({wildcard, [#dns_rr{type = ?DNS_TYPE_A}]}, Lookup(~"x.w.")),
+    ?assertEqual(ent, Lookup(~"w.")),
+    ?assertEqual(none, Lookup(~"www.sub.")),
+    %% A CNAME chain hands on what is at the query name, not at its target
+    ?assertEqual({exact, [Cname]}, Lookup(~"c.")),
     erldns_zone_cache:delete_zone(ZoneName).
 
 %% A name outside every zone is refused, and the request's answer and authority sections are not

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+### Added
+
+- `erldns_resolver` hands later pipes what the zone holds at the query name, in `query_name_lookup`.
+
 ## v13.4.0
 
 ### Added
