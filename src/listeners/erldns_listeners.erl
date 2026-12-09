@@ -104,6 +104,7 @@ transport := udp | tcp
 
 -define(DEFAULT_PORT, 53).
 -define(DEFAULT_IP, any).
+-define(DEFAULT_MIN_HEAP_SIZE, 650).
 
 -doc "Name of the listener, a required parameter.".
 -type name() :: atom().
@@ -147,7 +148,12 @@ It can contain the following keys:
 - `Port` is a valid port number. Default is `53`.
 - `Transport` is the transport protocol: `udp`, `tcp`, `tls`, or `standard`
     (creates both UDP and TCP). Default is `standard`.
-- `Opts` is a map of transport-specific options:
+- `Opts` is a map of options:
+    - For every transport:
+        - `min_heap_size` (optional): Minimum heap size, in words, of the processes that
+          answer queries: the UDP workers, and the process each TCP or TLS request gets. A
+          heap that holds what answering a query allocates spares those processes most of
+          their garbage collections, at the cost of memory for each. Defaults to 650 words.
     - For TCP/TLS listeners:
         - `ingress_request_timeout` (optional): Timeout in milliseconds for receiving
           a complete request packet. Defaults to 500ms.
@@ -231,6 +237,7 @@ Statistics about each listener.
 -export_type([name/0, transport/0, parallel_factor/0, config/0, stats/0]).
 
 -export([start_link/0, init/1, get_stats/0, reset_queues/0]).
+-export([min_heap_size/1]).
 
 -doc false.
 -spec start_link() -> supervisor:startlink_ret().
@@ -385,6 +392,16 @@ get_transport(Config) ->
             T;
         _ ->
             error({invalid_listener, transport, Config})
+    end.
+
+-doc false.
+-spec min_heap_size(#{atom() => term()}) -> pos_integer().
+min_heap_size(Opts) ->
+    case maps:get(min_heap_size, Opts, ?DEFAULT_MIN_HEAP_SIZE) of
+        Words when is_integer(Words), Words > 0 ->
+            Words;
+        Invalid ->
+            error({invalid_option, min_heap_size, Invalid})
     end.
 
 -spec get_pfactor(config()) -> pos_integer().
