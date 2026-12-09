@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.5.0
+
 ### Added
 
 - Listeners take a `min_heap_size` option for the processes that answer queries.
