@@ -193,6 +193,9 @@ groups() ->
             put_zone_rrsets_replaces_one_rrset_with_another,
             put_zone_rrsets_failure_changes_nothing,
             put_zone_rrsets_failure_of_one_rrset_changes_nothing,
+            out_of_zone_records_are_ignored,
+            out_of_zone_records_are_left_unsigned,
+            out_of_zone_rrsets_are_ignored,
             lookups_match_the_select_reference,
             %% This test is the last one: a failure stops the cache, and the zones are lost
             header_without_labels_spares_the_cache
@@ -248,7 +251,8 @@ init_per_testcase(_, Config) ->
     Config.
 
 -spec end_per_testcase(ct_suite:ct_testcase(), ct_suite:ct_config()) -> term().
-end_per_testcase(_, _) ->
+end_per_testcase(TestCase, _) ->
+    _ = logger:remove_handler(TestCase),
     application:unset_env(erldns, zones).
 
 %% Tests
@@ -3645,6 +3649,55 @@ put_zone_rrsets_failure_of_one_rrset_changes_nothing(_) ->
     ?assertEqual([Old], erldns_zone_cache:get_records_by_name_and_type(Www, ?DNS_TYPE_TXT)),
     ?assertMatch([_], signatures_covering(Www, ?DNS_TYPE_TXT)).
 
+%% A record outside its zone, or above its apex, can never be answered: the zone loads without it
+out_of_zone_records_are_ignored(_) ->
+    ok = capture_log_reports(?FUNCTION_NAME),
+    ZoneName = unique_name(out_of_zone),
+    Www = <<"www.", ZoneName/binary>>,
+    Records = [
+        soa_rr(ZoneName),
+        a_rr(Www, {192, 0, 2, 1}),
+        ptr_rr(~"2.0.192.in-addr.arpa.", Www),
+        txt_rr(~"com.")
+    ],
+    ok = erldns_zone_cache:put_zone({ZoneName, ~"v1", Records}),
+    Zone = erldns_zone_cache:lookup_zone(ZoneName),
+    ?assertMatch(#zone{record_count = 2}, Zone),
+    ?assertMatch([_, _], erldns_zone_cache:get_zone_records(Zone)),
+    ?assertEqual([], out_of_zone_entries(Zone)),
+    ?assertMatch(
+        #{zone := ZoneName, names := [~"2.0.192.in-addr.arpa.", ~"com."]},
+        log_report(out_of_zone_records_ignored)
+    ).
+
+%% Nor are they signed, and the zone counts only the records it holds
+out_of_zone_records_are_left_unsigned(_) ->
+    ZoneName = unique_name(signed_out_of_zone),
+    put_signed_zone(ZoneName, [ptr_rr(~"2.0.192.in-addr.arpa.", ZoneName)]),
+    Zone = erldns_zone_cache:lookup_zone(ZoneName),
+    ?assertEqual([], out_of_zone_entries(Zone)),
+    ?assertEqual(Zone#zone.record_count, length(erldns_zone_cache:get_zone_records(Zone))).
+
+%% An update outside the zone writes nothing, but the zone still takes its digest
+out_of_zone_rrsets_are_ignored(_) ->
+    ok = capture_log_reports(?FUNCTION_NAME),
+    ZoneName = unique_name(out_of_zone_rrset),
+    Name = ~"2.0.192.in-addr.arpa.",
+    put_signed_zone(ZoneName, []),
+    #zone{record_count = Count} = erldns_zone_cache:lookup_zone(ZoneName),
+    Ptr = ptr_rr(Name, ZoneName),
+    ok = erldns_zone_cache:put_zone_rrset({ZoneName, ~"v2", [Ptr]}, Name, ?DNS_TYPE_PTR, 1),
+    ?assertMatch(
+        #{zone := ZoneName, rrset := Name, type := ?DNS_TYPE_PTR},
+        log_report(out_of_zone_rrset_ignored)
+    ),
+    RRSets = [{?DNS_TYPE_PTR, []}, {?DNS_TYPE_TXT, [txt_rr(Name)]}],
+    ok = erldns_zone_cache:put_zone_rrsets(ZoneName, ~"v3", Name, RRSets, {?DNS_TYPE_TXT, 1}),
+    ok = erldns_zone_cache:delete_zone_rrset(ZoneName, ~"v4", Name, ?DNS_TYPE_TXT, 2),
+    Zone = erldns_zone_cache:lookup_zone(ZoneName),
+    ?assertMatch(#zone{record_count = Count, version = ~"v4"}, Zone),
+    ?assertEqual([], out_of_zone_entries(Zone)).
+
 %% Each generation dropped, discarded, abandoned, replaced or deleted, is reported with its zone
 dropped_generations_are_reported(_) ->
     {ok, _} = application:ensure_all_started(telemetry),
@@ -4005,6 +4058,31 @@ ns_rr(Name) ->
 
 txt_rr(Name) ->
     #dns_rr{name = Name, type = ?DNS_TYPE_TXT, ttl = 300, data = #dns_rrdata_txt{txt = [~"a"]}}.
+
+ptr_rr(Name, Target) ->
+    #dns_rr{name = Name, type = ?DNS_TYPE_PTR, ttl = 300, data = #dns_rrdata_ptr{dname = Target}}.
+
+%% The entries of a zone's generation that are not keyed by labels within the zone
+out_of_zone_entries(#zone{gen = Gen}) ->
+    Spec = [{{{Gen, '$1', '_'}, '$2'}, [{'not', {is_list, '$1'}}], ['$2']}],
+    ets:select(erldns_zone_records_typed, Spec).
+
+capture_log_reports(TestCase) ->
+    _ = logger:remove_handler(TestCase),
+    logger:add_handler(TestCase, ?MODULE, #{config => #{pid => self()}}).
+
+%% `logger_handler' callback for `capture_log_reports/1'
+log(#{msg := {report, #{what := _} = Report}}, #{config := #{pid := Pid}}) ->
+    Pid ! {log_report, Report},
+    ok;
+log(_, _) ->
+    ok.
+
+log_report(What) ->
+    receive
+        {log_report, #{what := What} = Report} -> Report
+    after 1000 -> ct:fail({no_log_report, What})
+    end.
 
 put_signed_zone(ZoneName, Records) ->
     Keysets = erldns_zone_decoder:parse_keysets([
