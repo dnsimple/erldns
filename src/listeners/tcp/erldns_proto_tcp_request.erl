@@ -4,11 +4,10 @@
 -include_lib("kernel/include/logger.hrl").
 -include_lib("dns_erlang/include/dns.hrl").
 
--define(MIN_HEAP_SIZE, 650).
 -define(MAX_TCP_MESSAGE_SIZE, 65535).
 -define(LOG_METADATA, #{domain => [erldns, listeners]}).
 
--export([start_link/6]).
+-export([start_link/7]).
 -export([request/6]).
 
 -spec start_link(
@@ -17,11 +16,12 @@
     erldns_proto_tcp:socket(),
     erldns_proto_tcp:socket_type(),
     inet:ip_address(),
-    inet:port_number()
+    inet:port_number(),
+    pos_integer()
 ) ->
     pid().
-start_link(RequestBinary, TS0, Socket, SocketType, IpAddr, Port) ->
-    SpawnOpts = [link, {min_heap_size, ?MIN_HEAP_SIZE}],
+start_link(RequestBinary, TS0, Socket, SocketType, IpAddr, Port, MinHeapSize) ->
+    SpawnOpts = [link, {min_heap_size, MinHeapSize}],
     Params = [RequestBinary, TS0, Socket, SocketType, IpAddr, Port],
     proc_lib:spawn_opt(?MODULE, request, Params, SpawnOpts).
 
