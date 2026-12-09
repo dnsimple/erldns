@@ -595,6 +595,7 @@ used to determine if the zone requires updating.
 This function will build the necessary Zone record before inserting.
 
 The name of each record must be the fully qualified domain name (including the zone part).
+A record whose name is outside the zone is left out, with a warning.
 
 A zone already in the cache is replaced atomically: it is `commit_zone(stage_zone(Zone))`.
 
@@ -653,13 +654,14 @@ stage_zone(#zone{name = Name} = Zone) ->
         gen = Gen
     }),
     NamedRecords = build_named_index(SignedZone#zone.records),
-    Entries = prepare_zone_records(ZoneLabels, Gen, NamedRecords),
+    {Entries, OutOfZone} = prepare_zone_records(ZoneLabels, Gen, NamedRecords),
+    Ignored = ignore_out_of_zone_records(NormalizedName, OutOfZone),
     % Nothing is written until everything that can fail has run, and the owner is watched before
     % its staging entry exists, so an owner dying at any point leaves nothing behind.
     gen_server:cast(?MODULE, {watch, self()}),
     true = ets:insert(erldns_staged_zones, {Gen, ZoneLabels, self()}),
     put_zone_records(Entries),
-    SignedZone#zone{records = []};
+    SignedZone#zone{records = [], record_count = SignedZone#zone.record_count - Ignored};
 stage_zone({Name, Sha, Records}) ->
     stage_zone({Name, Sha, Records, []});
 stage_zone({Name, Sha, Records, Keys}) ->
@@ -695,14 +697,13 @@ discard_zone(#zone{gen = Gen} = Zone) ->
 -doc #{group => ~"API: Mutations"}.
 -doc """
 Write an RRSet into a zone staged with `stage_zone/1`, signing it if the zone is signed.
+An RRSet whose name is outside the zone is left out, with a warning.
 
 Returns the zone's header with its record count and authority brought up to date. Unlike
 `put_zone_rrset/4`, it checks and writes no sync counter, and sets no version.
 """.
 -spec stage_zone_rrset(erldns:zone(), dns:dname(), dns:type(), [dns:rr()]) -> erldns:zone().
-stage_zone_rrset(
-    #zone{labels = ZoneLabels, gen = Gen, record_count = Count} = Zone, RRFqdn, Type, Records
-) ->
+stage_zone_rrset(#zone{labels = ZoneLabels} = Zone, RRFqdn, Type, Records) ->
     ?LOG_DEBUG(
         #{
             what => putting_rrset,
@@ -714,12 +715,30 @@ stage_zone_rrset(
         ?LOG_METADATA
     ),
     RecordLabels = dns_domain:split(dns_domain:to_lower(RRFqdn)),
+    case reduce_record_labels(ZoneLabels, RecordLabels) of
+        false ->
+            ?LOG_WARNING(
+                #{
+                    what => out_of_zone_rrset_ignored,
+                    zone => Zone#zone.name,
+                    rrset => RRFqdn,
+                    type => Type
+                },
+                ?LOG_METADATA
+            ),
+            Zone;
+        ReducedLabels ->
+            stage_zone_rrset(Zone, RecordLabels, ReducedLabels, Type, Records)
+    end.
+
+stage_zone_rrset(
+    #zone{gen = Gen, record_count = Count} = Zone, RecordLabels, ReducedLabels, Type, Records
+) ->
     SignedRRSet = sign_rrset(Zone#zone{records = Records}),
     {RRSigRecsCovering, RRSigRecsNotCovering} = partition_rrsigs(Zone, RecordLabels, Type),
     CurrentRRSetRecords = get_records_by_name_and_type(Zone, RecordLabels, Type),
     % RRSet records + RRSIG records for the type + the rest of RRSIG records for FQDN
     TypedRecords = Records ++ SignedRRSet ++ RRSigRecsNotCovering,
-    ReducedLabels = reduce_record_labels(ZoneLabels, RecordLabels),
     put_zone_records_typed_entry(Gen, ReducedLabels, TypedRecords),
     UpdatedCount =
         Count +
@@ -735,14 +754,20 @@ Returns the zone's header with its record count and authority brought up to date
 `delete_zone_rrset/5`, it checks and writes no sync counter, and sets no version.
 """.
 -spec stage_zone_rrset_deletion(erldns:zone(), dns:dname(), dns:type()) -> erldns:zone().
-stage_zone_rrset_deletion(
-    #zone{labels = ZoneLabels, gen = Gen, record_count = Count} = Zone, RRFqdn, Type
-) ->
+stage_zone_rrset_deletion(#zone{labels = ZoneLabels} = Zone, RRFqdn, Type) ->
     ?LOG_DEBUG(#{what => removing_rrset, rrset => RRFqdn, type => Type}, ?LOG_METADATA),
     RecordLabels = dns_domain:split(dns_domain:to_lower(RRFqdn)),
+    case reduce_record_labels(ZoneLabels, RecordLabels) of
+        % Nothing outside the zone was written, so there is nothing to remove
+        false -> Zone;
+        ReducedLabels -> stage_zone_rrset_deletion(Zone, RecordLabels, ReducedLabels, Type)
+    end.
+
+stage_zone_rrset_deletion(
+    #zone{gen = Gen, record_count = Count} = Zone, RecordLabels, ReducedLabels, Type
+) ->
     CurrentRRSetRecords = get_records_by_name_and_type(Zone, RecordLabels, Type),
     {RRSigsCovering, RRSigsNotCovering} = partition_rrsigs(Zone, RecordLabels, Type),
-    ReducedLabels = reduce_record_labels(ZoneLabels, RecordLabels),
     pattern_zone_dname_type_delete(Gen, ReducedLabels, Type),
     % Don't put an empty RRSIG in the cache
     case RRSigsNotCovering of
@@ -1049,20 +1074,41 @@ retire_generation(ZoneLabels, Gen) ->
 grace_period() ->
     maps:get(grace_period, application:get_env(erldns, zones, #{}), ?DEFAULT_GRACE_PERIOD).
 
-%% expects name to be already normalized
+%% expects name to be already normalized; names outside the zone are handed back apart
 -spec prepare_zone_records(dns:labels(), generation(), #{dns:dname() => [dns:rr()]}) ->
-    [{{generation(), dns:labels(), dns:type()}, [dns:rr()]}].
+    {[{{generation(), dns:labels(), dns:type()}, [dns:rr()]}], #{dns:dname() => [dns:rr()]}}.
 prepare_zone_records(ZoneLabels, Gen, RecordsByName) ->
-    lists:flatmap(
-        fun({Fqdn, Records}) ->
-            ReducedLabels = reduce_record_labels(ZoneLabels, dns_domain:split(Fqdn)),
-            [
-                {{Gen, ReducedLabels, Type}, RRSet}
-             || Type := RRSet <- build_typed_index(Records)
-            ]
+    maps:fold(
+        fun(Fqdn, Records, {Entries, OutOfZone}) ->
+            case reduce_record_labels(ZoneLabels, dns_domain:split(Fqdn)) of
+                false ->
+                    {Entries, OutOfZone#{Fqdn => Records}};
+                ReducedLabels ->
+                    Typed = [
+                        {{Gen, ReducedLabels, Type}, RRSet}
+                     || Type := RRSet <- build_typed_index(Records)
+                    ],
+                    {Typed ++ Entries, OutOfZone}
+            end
         end,
-        maps:to_list(RecordsByName)
+        {[], #{}},
+        RecordsByName
     ).
+
+%% No query can reach a record outside the zone, so it is left out, as BIND does
+-spec ignore_out_of_zone_records(dns:dname(), #{dns:dname() => [dns:rr()]}) -> non_neg_integer().
+ignore_out_of_zone_records(_, OutOfZone) when map_size(OutOfZone) =:= 0 ->
+    0;
+ignore_out_of_zone_records(ZoneName, OutOfZone) ->
+    ?LOG_WARNING(
+        #{
+            what => out_of_zone_records_ignored,
+            zone => ZoneName,
+            names => lists:sort(maps:keys(OutOfZone))
+        },
+        ?LOG_METADATA
+    ),
+    lists:sum([length(Records) || _ := Records <- OutOfZone]).
 
 %% One insert per entry rather than one for the list: an insert is isolated, and holding the table
 %% for a whole large zone would stall every lookup on the node.
@@ -1170,8 +1216,7 @@ get_records_resolved_wildcard_1(Gen, RecordLabels, Type) ->
             end
     end.
 
-%% record paths shall not cross the zone boundary,
-%% hence we can cut the zone labels from the record labels
+%% Cuts the zone labels from the record labels, or gives false for a name outside the zone
 reduce_record_labels(ZoneLabels, RecordLabels) when is_list(ZoneLabels), is_list(RecordLabels) ->
     match_labels(lists:reverse(ZoneLabels), lists:reverse(RecordLabels)).
 
@@ -1184,7 +1229,7 @@ match_labels([], Rest) ->
     Rest;
 match_labels([Label | ZoneLabels], [Label | RecordLabels]) ->
     match_labels(ZoneLabels, RecordLabels);
-match_labels([_ | _], [_ | _]) ->
+match_labels([_ | _], _) ->
     false.
 
 %% expects name to be already normalized

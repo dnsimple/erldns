@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+### Fixed
+
+- Records whose names are outside their zone are left out, with a warning.
+- A record named above its zone's apex no longer fails the zone's load.
+
 ## v13.5.0
 
 ### Added
