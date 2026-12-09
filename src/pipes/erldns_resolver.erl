@@ -4,6 +4,17 @@ Resolve a DNS query.
 
 Assumes that the DNS message contains exactly one query.
 
+## Pipeline options
+
+On a resolution the resolver sets:
+
+- `auth_zone`, the `#zone{}` that answered;
+- `query_name_lookup`, what the zone holds at the query name, as
+  `erldns_zone_cache:get_records_by_name_resolved/2` returns it, or `none` when the name was not
+  looked up because it is at or below a zone cut. Later pipes that answer from the records at the
+  name can take them from here rather than search the zone again;
+- `zonecut`, see below.
+
 ## Referrals
 
 A name at or below a zone cut is answered with a referral (RFC 1034 §4.3.2): the delegation's NS
@@ -70,7 +81,10 @@ or an exception (mapped to SERVFAIL).
 
 -doc "The delegation a response refers to, as the labels of its name, or `none`.".
 -type zonecut() :: none | dns:labels().
--export_type([zonecut/0]).
+
+-doc "What the zone holds at the query name, or `none` when it was not looked up.".
+-type query_name_lookup() :: none | erldns_zone_cache:resolved_records().
+-export_type([zonecut/0, query_name_lookup/0]).
 
 %% What resolving one name yields: an answer, or a CNAME chain to continue from, with the CNAME
 %% RRset already appended to the answer section.
@@ -88,7 +102,12 @@ deps() ->
 -spec prepare(erldns_pipeline:opts()) -> erldns_pipeline:opts().
 prepare(Opts) ->
     MinimalAny = minimal_any_config(),
-    Opts#{auth_zone => zone_not_found, zonecut => none, minimal_any => MinimalAny}.
+    Opts#{
+        auth_zone => zone_not_found,
+        query_name_lookup => none,
+        zonecut => none,
+        minimal_any => MinimalAny
+    }.
 
 -doc "`c:erldns_pipeline:call/2` callback.".
 -spec call(dns:message(), erldns_pipeline:opts()) -> erldns_pipeline:return().
@@ -98,9 +117,15 @@ call(Msg, #{resolved := false, query_labels := QLabels, query_type := QType} = O
         #zone{} = Zone ->
             #dns_message{questions = [#dns_query{name = QName}]} = Msg,
             MinimalAny = minimal_any(QType, Opts),
-            {Msg1, Zonecut} = resolve(Msg, Zone, QLabels, QName, QType, MinimalAny),
+            {Msg1, Zonecut, Lookup} = resolve(Msg, Zone, QLabels, QName, QType, MinimalAny),
             Msg2 = complete_response(Msg1),
-            {Msg2, Opts#{auth_zone => Zone, resolved => true, zonecut => Zonecut}};
+            Opts1 = Opts#{
+                auth_zone => Zone,
+                query_name_lookup => Lookup,
+                zonecut => Zonecut,
+                resolved => true
+            },
+            {Msg2, Opts1};
         Error when Error =:= not_authoritative; Error =:= zone_not_found ->
             Msg1 = Msg#dns_message{
                 aa = false, rc = ?DNS_RCODE_REFUSED, answers = [], authority = []
@@ -133,7 +158,9 @@ minimal_any(_, _) ->
 %% Start the resolution process on the given question. Assumes only one question. Whatever the
 %% request carried in its answer and authority sections is not ours to answer with.
 %% Handlers can escape the control flow by throwing `{error, rcode, RCODE}`.
--spec resolve(Msg, Zone, QLabels, QName, QType, MinimalAny) -> {Msg, zonecut()} when
+-spec resolve(Msg, Zone, QLabels, QName, QType, MinimalAny) ->
+    {Msg, zonecut(), query_name_lookup()}
+when
     Msg :: dns:message(),
     Zone :: erldns:zone(),
     QLabels :: dns:labels(),
@@ -144,14 +171,14 @@ resolve(Msg0, Zone, QLabels, QName, QType, MinimalAny) ->
     %% Answers start from NOERROR: NODATA and wildcard answers set no RCODE of their own.
     Msg = Msg0#dns_message{rc = ?DNS_RCODE_NOERROR, answers = [], authority = []},
     try
-        {Msg1, Zonecut} =
+        {Msg1, Zonecut, Lookup} =
             resolve_authoritative(Msg, Zone, QLabels, QName, QType, [], ?MAX_RESOLUTION_DEPTH),
         Msg2 = minimal_answer(Msg1, Zonecut, MinimalAny),
-        {additional_processing(Msg2, Zone), Zonecut}
+        {additional_processing(Msg2, Zone), Zonecut, Lookup}
     catch
         throw:{error, rcode, RC} ->
             telemetry:execute([erldns, pipeline, resolver, error], #{count => 1}, #{rc => RC}),
-            {Msg#dns_message{aa = false, rc = RC}, none};
+            {Msg#dns_message{aa = false, rc = RC}, none, none};
         Class:Reason:Stacktrace ->
             ?LOG_ERROR(
                 #{
@@ -166,7 +193,7 @@ resolve(Msg0, Zone, QLabels, QName, QType, MinimalAny) ->
             telemetry:execute([erldns, pipeline, resolver, error], #{count => 1}, #{
                 rc => ?DNS_RCODE_SERVFAIL
             }),
-            {Msg#dns_message{aa = false, rc = ?DNS_RCODE_SERVFAIL}, none}
+            {Msg#dns_message{aa = false, rc = ?DNS_RCODE_SERVFAIL}, none, none}
     end.
 
 %% RFC 8482 §4.2: the records at the name answering ANY give way to one HINFO, the name's own if it
@@ -198,7 +225,8 @@ hinfo(Owner, TTL, Answers) ->
 
 %% RFC 1034 §4.3.2 step 3b: a name at or below a zone cut takes the query out of this zone's data
 %% and is referred to the delegation before anything stored there is looked at. A DS query for the
-%% delegation name itself stays: the DS RRset is the parent's (RFC 4035 §3.1.4.1).
+%% delegation name itself stays: the DS RRset is the parent's (RFC 4035 §3.1.4.1). Also returns
+%% what the zone holds at QLabels, or none when the name was not looked up.
 -spec resolve_authoritative(Msg, Zone, QLabels, QName, QType, CnameChain, Depth) -> Return when
     Msg :: dns:message(),
     Zone :: erldns:zone(),
@@ -207,7 +235,7 @@ hinfo(Owner, TTL, Answers) ->
     QType :: dns:type(),
     CnameChain :: [dns:rr()],
     Depth :: non_neg_integer(),
-    Return :: {dns:message(), zonecut()}.
+    Return :: {dns:message(), zonecut(), query_name_lookup()}.
 resolve_authoritative(Msg, Zone, QLabels, QName, QType, CnameChain, Depth) ->
     case erldns_zone_cache:get_zonecut(Zone, QLabels) of
         {QLabels, _} when QType =:= ?DNS_TYPE_DS ->
@@ -216,7 +244,7 @@ resolve_authoritative(Msg, Zone, QLabels, QName, QType, CnameChain, Depth) ->
             Referral = Msg#dns_message{
                 aa = false, rc = ?DNS_RCODE_NOERROR, authority = NSRecords
             },
-            {Referral, CutLabels};
+            {Referral, CutLabels, none};
         none ->
             resolve_name(Msg, Zone, QLabels, QName, QType, CnameChain, Depth)
     end.
@@ -232,7 +260,7 @@ resolve_authoritative(Msg, Zone, QLabels, QName, QType, CnameChain, Depth) ->
     QType :: dns:type(),
     CnameChain :: [dns:rr()],
     Depth :: non_neg_integer(),
-    Return :: {dns:message(), zonecut()}.
+    Return :: {dns:message(), zonecut(), query_name_lookup()}.
 resolve_name(Msg, _, _, _, _, _, 0) ->
     ?LOG_ERROR(
         #{
@@ -244,55 +272,64 @@ resolve_name(Msg, _, _, _, _, _, 0) ->
         },
         ?LOG_METADATA
     ),
-    {Msg#dns_message{aa = true, rc = ?DNS_RCODE_SERVFAIL}, none};
+    {Msg#dns_message{aa = true, rc = ?DNS_RCODE_SERVFAIL}, none, none};
 resolve_name(Msg, Zone, QLabels, QName, QType, CnameChain, Depth) ->
-    case erldns_zone_cache:get_records_by_name_resolved(Zone, QLabels) of
+    Lookup = erldns_zone_cache:get_records_by_name_resolved(Zone, QLabels),
+    case Lookup of
         nxdomain when [] =:= CnameChain ->
             Msg1 = Msg#dns_message{
                 aa = true, rc = ?DNS_RCODE_NXDOMAIN, authority = Zone#zone.authority
             },
-            {Msg1, none};
+            {Msg1, none, Lookup};
         nxdomain ->
             % CNAME chain target doesn't exist, but the CNAME was valid: NOERROR + SOA
             Msg1 = Msg#dns_message{
                 aa = true, rc = ?DNS_RCODE_NOERROR, authority = Zone#zone.authority
             },
-            {Msg1, none};
+            {Msg1, none, Lookup};
         ent ->
             Msg1 = Msg#dns_message{
                 aa = true, rc = ?DNS_RCODE_NOERROR, authority = Zone#zone.authority
             },
-            {Msg1, none};
+            {Msg1, none, Lookup};
         {exact, Records} ->
             Resolution = exact_match_resolution(Msg, Zone, QType, CnameChain, Records),
-            follow(Resolution, Zone, QType, CnameChain, Depth);
+            follow(Resolution, Zone, QType, CnameChain, Depth, Lookup);
         {wildcard, Records} ->
             Resolution = best_match_resolution(
                 Msg, Zone, QLabels, QName, QType, CnameChain, Records
             ),
-            follow(Resolution, Zone, QType, CnameChain, Depth)
+            follow(Resolution, Zone, QType, CnameChain, Depth, Lookup)
     end.
 
 %% Continue a CNAME chain at its target when that is under this zone's apex and the zone cache
 %% knows the name (same rules as is_in_any_zone/1); the suffix check first skips the cache walk
-%% for a target out of bailiwick. Otherwise the chain ends with what has been collected.
--spec follow(resolution(), erldns:zone(), dns:type(), [dns:rr()], non_neg_integer()) ->
-    {dns:message(), zonecut()}.
-follow({cname, Msg, [CnameRecord | _] = CnameRecords}, Zone, QType, CnameChain, Depth) ->
+%% for a target out of bailiwick. Otherwise the chain ends with what has been collected. Lookup is
+%% what this hop found at its name, which a later hop's does not replace.
+-spec follow(Resolution, Zone, QType, CnameChain, Depth, Lookup) -> Return when
+    Resolution :: resolution(),
+    Zone :: erldns:zone(),
+    QType :: dns:type(),
+    CnameChain :: [dns:rr()],
+    Depth :: non_neg_integer(),
+    Lookup :: erldns_zone_cache:resolved_records(),
+    Return :: {dns:message(), zonecut(), query_name_lookup()}.
+follow({cname, Msg, [CnameRecord | _] = CnameRecords}, Zone, QType, CnameChain, Depth, Lookup) ->
     Name = CnameRecord#dns_rr.data#dns_rrdata_cname.dname,
     Labels = dns_domain:split(Name),
     maybe
         true ?= lists:suffix(Zone#zone.labels, Labels),
         true ?= erldns_zone_cache:is_in_any_zone(Labels),
-        resolve_authoritative(
+        {Msg1, Zonecut, _} = resolve_authoritative(
             Msg, Zone, Labels, Name, QType, CnameRecords ++ CnameChain, Depth - 1
-        )
+        ),
+        {Msg1, Zonecut, Lookup}
     else
         _ ->
-            {Msg, none}
+            {Msg, none, Lookup}
     end;
-follow(#dns_message{} = Msg, _, _, _, _) ->
-    {Msg, none}.
+follow(#dns_message{} = Msg, _, _, _, _, Lookup) ->
+    {Msg, none, Lookup}.
 
 %% Determine if there is a CNAME anywhere in the records with the given QName.
 -spec exact_match_resolution(
