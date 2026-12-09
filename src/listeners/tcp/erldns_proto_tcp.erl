@@ -42,6 +42,7 @@
     idle_timeout_ms :: non_neg_integer(),
     request_timeout_ms :: non_neg_integer(),
     max_concurrent_queries :: non_neg_integer(),
+    min_heap_size :: pos_integer(),
     ip_address :: inet:ip_address(),
     port :: inet:port_number(),
     active_workers = #{} :: #{pid() => request()},
@@ -67,7 +68,8 @@ init({Ref, Transport, Opts, StartTime}) ->
                 max_concurrent_queries := MaxConcurrentQueries,
                 ingress_request_timeout := IngressTimeoutMs,
                 idle_timeout_ms := IdleTimeoutMs,
-                request_timeout_ms := RequestTimeoutMs
+                request_timeout_ms := RequestTimeoutMs,
+                min_heap_size := MinHeapSize
             } = Opts,
             {ok, Socket} = ranch:handshake(Ref),
             maybe
@@ -81,6 +83,7 @@ init({Ref, Transport, Opts, StartTime}) ->
                     idle_timeout_ms = IdleTimeoutMs,
                     request_timeout_ms = RequestTimeoutMs,
                     max_concurrent_queries = MaxConcurrentQueries,
+                    min_heap_size = MinHeapSize,
                     ip_address = IpAddr,
                     port = Port,
                     timer_ref = erlang:start_timer(IngressTimeoutMs, self(), ingress)
@@ -219,6 +222,7 @@ spawn_tcp_worker_and_recurse(
         port = Port,
         active_workers = ActiveWorkers,
         request_timeout_ms = RequestTimeoutMs,
+        min_heap_size = MinHeapSize,
         timer_ref = TimerRef
     } = State,
     RequestBin,
@@ -226,7 +230,7 @@ spawn_tcp_worker_and_recurse(
 ) ->
     TS = erlang:monotonic_time(),
     WorkerPid = erldns_proto_tcp_request:start_link(
-        RequestBin, TS, Socket, SocketType, IpAddr, Port
+        RequestBin, TS, Socket, SocketType, IpAddr, Port, MinHeapSize
     ),
     TimeoutTimer = erlang:start_timer(RequestTimeoutMs, self(), {request_timeout, WorkerPid}),
     cancel_timer(TimerRef),

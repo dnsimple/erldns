@@ -33,10 +33,12 @@ child_spec(Name, PFactor, SocketOpts, Opts) ->
     UdpExtraOpts = maps:get(udp_opts, Opts, []),
     UdpSocketOpts = SocketOpts ++ base_udp_opts() ++ UdpExtraOpts,
     Timeout = get_udp_timeout(Opts),
+    MinHeapSize = erldns_listeners:min_heap_size(Opts),
+    Args = [Name, PFactor, Timeout, MinHeapSize, UdpSocketOpts],
     [
         #{
             id => {Name, udp},
-            start => {erldns_proto_udp_sup, start_link, [Name, PFactor, Timeout, UdpSocketOpts]},
+            start => {erldns_proto_udp_sup, start_link, Args},
             type => supervisor
         }
     ].

@@ -42,6 +42,7 @@ groups() ->
             tcp_max_connections_configuration,
             tls_opts_configuration,
             udp_opts_configuration,
+            min_heap_size_configuration,
             standard_transport_creates_both,
             codel
         ]},
@@ -380,6 +381,40 @@ udp_opts_configuration(_) ->
     ]),
     ?assertMatch({ok, _}, erldns_listeners:start_link()),
     gen_server:stop(erldns_listeners).
+
+min_heap_size_configuration(_) ->
+    %% 4185 words is a heap size the VM has, so it is not rounded up
+    application:set_env(erldns, listeners, [
+        #{name => ?FUNCTION_NAME, transport => udp, port => 0, opts => #{min_heap_size => 4185}}
+    ]),
+    ?assertMatch({ok, _}, erldns_listeners:start_link()),
+    Pool = list_to_atom(atom_to_list(?FUNCTION_NAME) ++ "_erldns_proto_udp"),
+    [?assertEqual(4185, min_heap_size(whereis(Worker))) || Worker <- wpool:get_workers(Pool)],
+    gen_server:stop(erldns_listeners),
+    %% TCP and TLS connections pass it on to the process each request gets
+    TcpSpecs = erldns_proto_tcp_config:tcp_child_spec(?FUNCTION_NAME, 1, [], #{
+        min_heap_size => 4185
+    }),
+    [
+        ?assertMatch(#{min_heap_size := 4185}, lists:last(Args))
+     || #{start := {_, _, Args}} <- TcpSpecs
+    ],
+    [
+        begin
+            application:set_env(erldns, listeners, [
+                #{name => ?FUNCTION_NAME, transport => T, port => 0, opts => #{min_heap_size => V}}
+            ]),
+            ?assertMatch(
+                {error, {{invalid_option, min_heap_size, V}, _}},
+                erldns_listeners:start_link()
+            )
+        end
+     || T <- [udp, tcp], V <- [0, bad]
+    ].
+
+min_heap_size(Pid) ->
+    {garbage_collection, GC} = erlang:process_info(Pid, garbage_collection),
+    proplists:get_value(min_heap_size, GC).
 
 standard_transport_creates_both(Config) ->
     % Test that standard transport creates both UDP and TCP listeners
@@ -839,7 +874,8 @@ reset_before_init(_Config) ->
         max_concurrent_queries => 1,
         ingress_request_timeout => 1000,
         idle_timeout_ms => 1000,
-        request_timeout_ms => 1000
+        request_timeout_ms => 1000,
+        min_heap_size => 650
     },
     Ref = make_ref(),
     {ok, Pid} = erldns_proto_tcp:start_link(Ref, ranch_tcp, Opts),

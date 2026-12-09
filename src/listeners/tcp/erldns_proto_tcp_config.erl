@@ -90,7 +90,8 @@ child_spec(PFactor, SocketOpts, Opts, RanchRef, RanchMod, SslOpts, Share) ->
         ingress_request_timeout => Timeout,
         idle_timeout_ms => get_tcp_idle_timeout(Opts),
         max_concurrent_queries => get_tcp_max_parallel_workers(Opts),
-        request_timeout_ms => get_tcp_request_timeout(Opts)
+        request_timeout_ms => get_tcp_request_timeout(Opts),
+        min_heap_size => erldns_listeners:min_heap_size(Opts)
     },
     [ranch:child_spec(RanchRef, RanchMod, TransOpts, erldns_proto_tcp, ProtoOpts)].
 

@@ -1,47 +1,50 @@
 -module(erldns_proto_udp_sup).
 -moduledoc false.
 
--define(MIN_HEAP_SIZE, 650).
-
 -behaviour(supervisor).
 
--export([start_link/4, init/1]).
+-export([start_link/5, init/1]).
 
 -spec start_link(
     erldns_listeners:name(),
     erldns_listeners:parallel_factor(),
     non_neg_integer(),
+    pos_integer(),
     [gen_udp:option()]
 ) -> supervisor:startlink_ret().
-start_link(Name, PFactor, Timeout, SocketOpts) ->
-    supervisor:start_link(?MODULE, {Name, PFactor, Timeout, SocketOpts}).
+start_link(Name, PFactor, Timeout, MinHeapSize, SocketOpts) ->
+    supervisor:start_link(?MODULE, {Name, PFactor, Timeout, MinHeapSize, SocketOpts}).
 
 -spec init(
-    {erldns_listeners:name(), erldns_listeners:parallel_factor(), non_neg_integer(), [
-        gen_udp:option()
-    ]}
+    {
+        erldns_listeners:name(),
+        erldns_listeners:parallel_factor(),
+        non_neg_integer(),
+        pos_integer(),
+        [gen_udp:option()]
+    }
 ) ->
     {ok, {supervisor:sup_flags(), [supervisor:child_spec()]}}.
-init({Name, PFactor, Timeout, SocketOpts}) ->
+init({Name, PFactor, Timeout, MinHeapSize, SocketOpts}) ->
     proc_lib:set_label({?MODULE, Name}),
     SupFlags = #{strategy => rest_for_one},
-    Children = child_specs(Name, PFactor, Timeout, SocketOpts),
+    Children = child_specs(Name, PFactor, Timeout, MinHeapSize, SocketOpts),
     {ok, {SupFlags, Children}}.
 
-child_specs(Name, PFactor, Timeout, SocketOpts) ->
+child_specs(Name, PFactor, Timeout, MinHeapSize, SocketOpts) ->
     SchedulersNum = erlang:system_info(schedulers),
     WorkersName = name(Name, erldns_proto_udp),
     NumAcceptors = erldns_config:socket_count(PFactor * SchedulersNum),
     NumWorkers = 8 * PFactor * SchedulersNum,
-    WorkersPool = workers(WorkersName, NumWorkers, Timeout),
+    WorkersPool = workers(WorkersName, NumWorkers, Timeout, MinHeapSize),
     AcceptorsPool = acceptors(WorkersName, NumAcceptors, Timeout, SocketOpts),
     [WorkersPool, AcceptorsPool].
 
-workers(WorkersName, NumWorkers, Timeout) ->
+workers(WorkersName, NumWorkers, Timeout, MinHeapSize) ->
     WorkerOpts = #{
         workers => NumWorkers,
         worker => {erldns_proto_udp, Timeout},
-        worker_opt => [{spawn_opt, [{min_heap_size, ?MIN_HEAP_SIZE}]}],
+        worker_opt => [{spawn_opt, [{min_heap_size, MinHeapSize}]}],
         worker_shutdown => timer:seconds(1) + Timeout,
         pool_sup_shutdown => infinity,
         strategy => #{
