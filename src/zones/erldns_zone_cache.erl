@@ -94,6 +94,10 @@ gen := non_neg_integer()
 %% wasted looking for a record above the zone boundary; and a whole zone can be written under a new
 %% generation while lookups keep reading the old one, until the zone's header switches over.
 %%
+%% A generation holds the hash of the zone's labels in its top 20 bits, over a counter: unique on
+%% the node and increasing for one zone, it spreads zones staged at the same time over the table,
+%% where a counter alone has every writer queue on the lock of the table's last node.
+%%
 %% 3. `erldns_sync_counters`:
 %% Holds a counter of updates for each RR, keyed by
 %% `{<zone labels>, <reduced record labels>, dns:type()}`. Keyed by zone rather than generation,
@@ -116,6 +120,9 @@ gen := non_neg_integer()
 -define(DEFAULT_GRACE_PERIOD, 30000).
 %% Sorts before every RR type, which are all non-negative.
 -define(BEFORE_ANY_TYPE, -1).
+-define(GEN_COUNTER, {?MODULE, gen_counter}).
+-define(GEN_COUNTER_BITS, 39).
+-define(GEN_HASH_RANGE, (1 bsl 20)).
 
 -type generation() :: non_neg_integer().
 %% The processes that have staged a zone, each monitored once.
@@ -646,7 +653,7 @@ or when the calling process exits.
 stage_zone(#zone{name = Name} = Zone) ->
     NormalizedName = dns_domain:to_lower(Name),
     ZoneLabels = dns_domain:split(NormalizedName),
-    Gen = erlang:unique_integer([positive, monotonic]),
+    Gen = new_generation(ZoneLabels),
     SignedZone = sign_zone(Zone#zone{
         name = NormalizedName,
         labels = ZoneLabels,
@@ -1453,6 +1460,7 @@ start_link() ->
 -doc false.
 -spec init(noargs) -> {ok, owners()}.
 init(noargs) ->
+    ensure_gen_counter(),
     create_ets_table(erldns_zones_table, set, #zone.labels),
     create_ets_table(erldns_zone_records_typed, ordered_set),
     create_ets_table(erldns_sync_counters, set),
@@ -1491,6 +1499,21 @@ handle_info({'DOWN', _Ref, process, Owner, _Reason}, Owners) ->
 handle_info(Info, State) ->
     ?LOG_INFO(#{what => unexpected_info, info => Info}, ?LOG_METADATA),
     {noreply, State}.
+
+%% 20 bits of hash and 39 of counter keep a generation a small integer on a 64-bit node.
+-spec new_generation(dns:labels()) -> generation().
+new_generation(ZoneLabels) ->
+    Count = atomics:add_get(persistent_term:get(?GEN_COUNTER), 1, 1),
+    (erlang:phash2(ZoneLabels, ?GEN_HASH_RANGE) bsl ?GEN_COUNTER_BITS) + Count.
+
+%% Kept across restarts of this process, so a node never hands out a generation twice: what others
+%% keep by generation can outlive these tables.
+-spec ensure_gen_counter() -> ok.
+ensure_gen_counter() ->
+    case persistent_term:get(?GEN_COUNTER, undefined) of
+        undefined -> persistent_term:put(?GEN_COUNTER, atomics:new(1, [{signed, false}]));
+        _ -> ok
+    end.
 
 -spec create_ets_table(atom(), ets:table_type()) -> ok.
 create_ets_table(TableName, Type) ->
