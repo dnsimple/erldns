@@ -176,6 +176,7 @@ groups() ->
             put_rrset_sync_counter_lowers_it,
             put_rrset_sync_counter_same_key_however_spelled,
             put_zone_never_hides_names_it_keeps,
+            generations_rise_per_zone_and_spread_zones,
             staged_zone_goes_live_on_commit,
             discard_zone_spares_a_published_zone,
             replaced_zone_outlives_a_late_settle,
@@ -3339,6 +3340,18 @@ read_until_stopped(ZoneName, Names, Stop, Reads, Missing) ->
 %% A staged zone is reachable only through its own header until it is committed, and what is
 %% staged onto it in between goes live with it. A header read before the commit keeps reading
 %% the version it was read at.
+generations_rise_per_zone_and_spread_zones(_) ->
+    Staged = [
+        erldns_zone_cache:stage_zone({Name, ~"v1", [soa_rr(Name)]})
+     || Name <- [~"gens-one.test", ~"gens-one.test", ~"gens-two.test"]
+    ],
+    [One, OneAgain, Two] = Gens = [Gen || #zone{gen = Gen} <- Staged],
+    ?assert(One < OneAgain),
+    ?assertEqual(One bsr 39, OneAgain bsr 39),
+    ?assertNotEqual(One bsr 39, Two bsr 39),
+    ?assertEqual([0, 0, 0], [erts_debug:flat_size(Gen) || Gen <- Gens]),
+    lists:foreach(fun erldns_zone_cache:discard_zone/1, Staged).
+
 staged_zone_goes_live_on_commit(_) ->
     ZoneName = unique_name(staged),
     Www = <<"www.", ZoneName/binary>>,
@@ -3839,10 +3852,13 @@ lookups_match_the_select_reference(_) ->
         {~"z.ent2", [ns]},
         {~"zzz", [a]}
     ],
+    %% Both names hash to the top of the generations, where the counter alone orders them.
     Zones = [
-        equiv_zone(~"equiv-one.test", Names), equiv_zone(~"equiv-two.test", lists:sublist(Names, 5))
+        equiv_zone(~"equiv-402694.test", Names),
+        equiv_zone(~"equiv-1912883.test", lists:sublist(Names, 5))
     ],
     [#zone{gen = Gen1}, #zone{gen = Gen2}] = Zones,
+    ?assertEqual([1 bsl 20 - 1, 1 bsl 20 - 1], [Gen1 bsr 39, Gen2 bsr 39]),
     %% Past the last name of the first zone lies the second; past the second, nothing.
     ?assertMatch({Gen2, _, _}, ets:next(erldns_zone_records_typed, {Gen1, [~"zzzz"], -1})),
     ?assertEqual('$end_of_table', ets:next(erldns_zone_records_typed, {Gen2, [~"zzzz"], -1})),
