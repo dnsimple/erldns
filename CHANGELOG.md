@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.5.2
+
 ### Changed
 
 - Zones staged at the same time no longer queue on one lock of the records table.
