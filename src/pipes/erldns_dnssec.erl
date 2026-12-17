@@ -176,16 +176,15 @@ get_signed_records(#zone{
     #{key_rrsig_rrs => KeyRRSigRecords, zone_rrsig_rrs => ZoneRRSigRecords}.
 
 -doc """
-Get the records of a zone signed with the zone signing key.
+Get the signatures of one RRset of a zone.
 
-Same rules as `get_signed_records/1`, for one RRset: the zone cuts are looked up in the zone cache,
+Same rules as `get_signed_records/1`: the zone cuts are looked up in the zone cache,
 where the rest of the zone is.
 """.
 -spec get_signed_zone_records(erldns:zone()) -> [dns:rr()].
-get_signed_zone_records(#zone{name = ZoneName, records = Records, keysets = Keysets} = Zone) ->
+get_signed_zone_records(#zone{records = Records} = Zone) ->
     Position = rrset_position(Zone, Records),
-    ZoneRecords = [RR || RR <- Records, is_zone_record(RR), is_authoritative(Position, RR)],
-    lists:flatmap(zone_rrset_signer(ZoneName, ZoneRecords), Keysets).
+    rrsig_for_zone_rrset(Zone, [RR || RR <- Records, is_authoritative(Position, RR)]).
 
 %% DNSKEY, CDS and CDNSKEY take the key signing key (RFC 7344 §4.1). DS is ordinary data of the
 %% parent zone and takes the zone signing key like everything else.
@@ -306,7 +305,7 @@ zone_rrset_signer(ZoneName, RRs) ->
 -doc """
 Choose the appropriate signer function based on record types.
 
-CDS and CDNSKEY records should be signed with key-signing-key, others with zone-signing-key.
+DNSKEY, CDS and CDNSKEY records should be signed with key-signing-key, others with zone-signing-key.
 """.
 -spec choose_signer_for_rrset(dns:dname(), [dns:rr()]) -> fun((erldns:keyset()) -> [dns:rr()]).
 choose_signer_for_rrset(ZoneName, RRs) ->
@@ -320,16 +319,11 @@ choose_signer_for_rrset(ZoneName, RRs) ->
 -doc """
 Check if any record in the set requires key-signing-key for RRSIG.
 
-CDS and CDNSKEY records should be signed with key-signing-key.
+DNSKEY, CDS and CDNSKEY records should be signed with key-signing-key.
 """.
 -spec requires_key_signing_key([dns:rr()]) -> boolean().
 requires_key_signing_key(RRs) ->
-    lists:any(
-        fun(#dns_rr{type = Type}) ->
-            (Type =:= ?DNS_TYPE_CDS) orelse (Type =:= ?DNS_TYPE_CDNSKEY)
-        end,
-        RRs
-    ).
+    not lists:all(fun is_zone_record/1, RRs).
 
 %%% Internal functions
 -spec handle(Msg, Zone, QLabels, QName, QType, Zonecut, Mappers, AD) -> Return when

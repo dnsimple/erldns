@@ -52,6 +52,7 @@ all() ->
         delegation_nsec_ttl_follows_the_soa,
         zone_signing_skips_delegation_ns_glue_and_occluded_records,
         rrset_signing_skips_delegation_ns_and_signs_ds,
+        key_rrset_update_is_signed_by_every_ksk,
         hinfo_answering_any_is_signed
     ].
 
@@ -1199,6 +1200,36 @@ rrset_signing_skips_delegation_ns_and_signs_ds(_Config) ->
         Sign(RRSet(?DELEGATION_ZONE, ?DNS_TYPE_NS))
     ).
 
+%% A partial update replaces a key RRset and its signatures: until the zone reloads, the DS at the
+%% parent only validates it through a KSK.
+key_rrset_update_is_signed_by_every_ksk(_Config) ->
+    #zone{keysets = Keysets0} = erldns_zone_cache:lookup_zone(~"example-dnssec0.com"),
+    #zone{keysets = Keysets13} = erldns_zone_cache:lookup_zone(~"example-dnssec-13.com"),
+    Keysets = Keysets0 ++ Keysets13,
+    KskTags = lists:sort([K#keyset.key_signing_key_tag || K <- Keysets]),
+    ?assertMatch([_, _], KskTags),
+    Zone = put_delegation_zone(),
+    ok = erldns_zone_cache:put_zone(Zone#zone{keysets = Keysets}),
+    Key = #dns_rrdata_dnskey{flags = 257, protocol = 3, alg = 13, public_key = <<1:512>>},
+    Cds = #dns_rrdata_cds{keytag = 1, alg = 13, digest_type = 2, digest = <<1:256>>},
+    [
+        begin
+            RR = #dns_rr{name = ?DELEGATION_ZONE, type = Type, ttl = 3600, data = Data},
+            ok = erldns_zone_cache:put_zone_rrset(
+                {?DELEGATION_ZONE, ~"updated", [RR]}, ?DELEGATION_ZONE, Type, 1
+            ),
+            Stored = erldns_zone_cache:get_records_by_name_and_type(
+                ?DELEGATION_ZONE, ?DNS_TYPE_RRSIG
+            ),
+            ?assertEqual({Type, KskTags}, {Type, signing_tags(Type, Stored)}),
+            #dns_message{answers = Answers} = resolve(?DELEGATION_ZONE, Type),
+            ?assertEqual({Type, KskTags}, {Type, signing_tags(Type, Answers)})
+        end
+     || {Type, Data} <- [
+            {?DNS_TYPE_DNSKEY, Key}, {?DNS_TYPE_CDNSKEY, Key}, {?DNS_TYPE_CDS, Cds}
+        ]
+    ].
+
 %% Run a question through the resolver and the signer pipes, as the pipeline would.
 resolve(QName, QType) ->
     resolve(QName, QType, []).
@@ -1287,6 +1318,13 @@ in_zone(Prefix) ->
 
 zsk_tag(#zone{keysets = [#keyset{zone_signing_key_tag = Tag} | _]}) ->
     Tag.
+
+signing_tags(Type, RRs) ->
+    lists:sort([
+        Tag
+     || #dns_rr{data = #dns_rrdata_rrsig{type_covered = Covered, keytag = Tag}} <- RRs,
+        Covered =:= Type
+    ]).
 
 names_and_types(RRs) ->
     lists:sort([{Name, Type} || #dns_rr{name = Name, type = Type} <- RRs]).
