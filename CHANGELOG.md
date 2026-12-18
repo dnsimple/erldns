@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.5.3
+
+### Fixed
+
+- A partial update of a DNSKEY, CDS or CDNSKEY RRSet is signed with the key signing key of every keyset, at the time of the update. DNSKEY was signed with the zone signing key until the zone was reloaded, which made the zone bogus to validators.
+- A partial update of the DNSKEY RRSet logs an error when it holds none of the zone's key signing keys, as its signature cannot validate until the zone reloads, and a warning when it holds an algorithm that the zone does not sign with.
+
 ## v13.5.2
 
 ### Changed
