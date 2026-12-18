@@ -53,6 +53,7 @@ all() ->
         zone_signing_skips_delegation_ns_glue_and_occluded_records,
         rrset_signing_skips_delegation_ns_and_signs_ds,
         key_rrset_update_is_signed_by_every_ksk,
+        dnskey_rrset_update_is_checked_against_the_keysets,
         hinfo_answering_any_is_signed
     ].
 
@@ -1229,6 +1230,47 @@ key_rrset_update_is_signed_by_every_ksk(_Config) ->
             {?DNS_TYPE_DNSKEY, Key}, {?DNS_TYPE_CDNSKEY, Key}, {?DNS_TYPE_CDS, Cds}
         ]
     ].
+
+dnskey_rrset_update_is_checked_against_the_keysets(_Config) ->
+    ok = logger:add_handler(?FUNCTION_NAME, ?MODULE, #{config => self()}),
+    put_delegation_zone(),
+    Put = fun(ZoneNames, Counter) ->
+        Records = [
+            RR#dns_rr{name = ?DELEGATION_ZONE}
+         || Z <- ZoneNames,
+            RR <- erldns_zone_cache:get_records_by_name_and_type(Z, ?DNS_TYPE_DNSKEY)
+        ],
+        RRSet = {?DELEGATION_ZONE, ~"updated", Records},
+        ok = erldns_zone_cache:put_zone_rrset(RRSet, ?DELEGATION_ZONE, ?DNS_TYPE_DNSKEY, Counter),
+        dnskey_reports()
+    end,
+    ?assertEqual([], Put([~"example-dnssec0.com"], 1)),
+    ?assertMatch(
+        [#{what := dnskey_rrset_algorithm_not_signed, algorithms := [13]}],
+        Put([~"example-dnssec0.com", ~"example-dnssec-13.com"], 2)
+    ),
+    ?assertMatch(
+        [
+            #{what := dnskey_rrset_without_ksk, ksk_tags := [37440]},
+            #{what := dnskey_rrset_algorithm_not_signed, algorithms := [13]}
+        ],
+        Put([~"example-dnssec-13.com"], 3)
+    ),
+    logger:remove_handler(?FUNCTION_NAME).
+
+%% `logger_handler' callback, for `dnskey_rrset_update_is_checked_against_the_keysets/1'.
+log(#{msg := {report, #{what := What} = Report}}, #{config := Pid}) when
+    What =:= dnskey_rrset_without_ksk; What =:= dnskey_rrset_algorithm_not_signed
+->
+    Pid ! Report;
+log(_, _) ->
+    ok.
+
+dnskey_reports() ->
+    receive
+        #{what := _} = Report -> [Report | dnskey_reports()]
+    after 0 -> []
+    end.
 
 %% Run a question through the resolver and the signer pipes, as the pipeline would.
 resolve(QName, QType) ->

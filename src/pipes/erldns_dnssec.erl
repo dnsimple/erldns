@@ -183,8 +183,42 @@ where the rest of the zone is.
 """.
 -spec get_signed_zone_records(erldns:zone()) -> [dns:rr()].
 get_signed_zone_records(#zone{records = Records} = Zone) ->
+    ok = check_dnskey_rrset(Zone, Records),
     Position = rrset_position(Zone, Records),
     rrsig_for_zone_rrset(Zone, [RR || RR <- Records, is_authoritative(Position, RR)]).
+
+%% Until the zone reloads, its keysets sign a DNSKEY RRset written on its own, which cannot validate
+%% without one of their KSKs, and breaks RFC 4035 §2.2 with an algorithm that they do not sign with.
+check_dnskey_rrset(
+    #zone{name = ZoneName, keysets = [_ | _] = Keysets},
+    [#dns_rr{type = ?DNS_TYPE_DNSKEY} | _] = Records
+) ->
+    Ksks = [{Tag, Alg} || #keyset{key_signing_key_tag = Tag, key_signing_alg = Alg} <- Keysets],
+    Check = fun(#dns_rr{data = #dns_rrdata_dnskey{keytag = Tag, alg = Alg}}, {HasKsk, Unsigned}) ->
+        IsKsk = lists:member({Tag, Alg}, Ksks),
+        IsSigned = lists:keymember(Alg, #keyset.zone_signing_alg, Keysets),
+        {HasKsk orelse IsKsk, [Alg || not IsSigned] ++ Unsigned}
+    end,
+    {HasKsk, Unsigned} = lists:foldl(Check, {false, []}, Records),
+    case HasKsk of
+        true ->
+            ok;
+        false ->
+            KskTags = [Tag || {Tag, _} <- Ksks],
+            Report = #{what => dnskey_rrset_without_ksk, zone => ZoneName, ksk_tags => KskTags},
+            ?LOG_ERROR(Report, ?LOG_METADATA)
+    end,
+    case lists:usort(Unsigned) of
+        [] ->
+            ok;
+        Algs ->
+            Warning = #{
+                what => dnskey_rrset_algorithm_not_signed, zone => ZoneName, algorithms => Algs
+            },
+            ?LOG_WARNING(Warning, ?LOG_METADATA)
+    end;
+check_dnskey_rrset(_, _) ->
+    ok.
 
 %% DNSKEY, CDS and CDNSKEY take the key signing key (RFC 7344 §4.1). DS is ordinary data of the
 %% parent zone and takes the zone signing key like everything else.
