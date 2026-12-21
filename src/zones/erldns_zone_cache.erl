@@ -100,8 +100,9 @@ gen := non_neg_integer()
 %%
 %% 3. `erldns_sync_counters`:
 %% Holds a counter of updates for each RR, keyed by
-%% `{<zone labels>, <reduced record labels>, dns:type()}`. Keyed by zone rather than generation,
-%% because a counter outlives the generation it was written under.
+%% `{<zone name>, <reduced record name>, dns:type()}`, each name its labels joined into one binary.
+%% Keyed by zone rather than generation, because a counter outlives the generation it was written
+%% under. The table is ordered, so a zone's counters are one range of it.
 %%
 %% 4. `erldns_staged_zones`:
 %% Holds `{<generation>, <zone labels>, <owner pid>}` for every generation staged and not yet
@@ -484,8 +485,7 @@ get_rrset_sync_counter(ZoneName, RRFqdn, Type) when is_binary(RRFqdn) ->
 get_rrset_sync_counter(ZoneNameLabels, RRFqdnLabels, Type) when
     is_list(ZoneNameLabels), is_list(RRFqdnLabels)
 ->
-    ReducedLabels = reduce_record_labels(ZoneNameLabels, RRFqdnLabels),
-    Key = {ZoneNameLabels, ReducedLabels, Type},
+    Key = sync_counter_key(ZoneNameLabels, RRFqdnLabels, Type),
     % return default value of 0
     ets:lookup_element(erldns_sync_counters, Key, 2, 0).
 
@@ -587,8 +587,20 @@ zone_names_and_versions() ->
 write_rrset_sync_counter(ZoneNameLabels, RRFqdnLabels, Type, Counter) when
     is_list(ZoneNameLabels), is_list(RRFqdnLabels)
 ->
-    ReducedLabels = reduce_record_labels(ZoneNameLabels, RRFqdnLabels),
-    ets:insert(erldns_sync_counters, {{ZoneNameLabels, ReducedLabels, Type}, Counter}).
+    Key = sync_counter_key(ZoneNameLabels, RRFqdnLabels, Type),
+    ets:insert(erldns_sync_counters, {Key, Counter}).
+
+%% One binary per name takes half the memory of a list of labels.
+-spec sync_counter_key(dns:labels(), dns:labels(), dns:type()) ->
+    {dns:dname(), dns:dname() | false, dns:type()}.
+sync_counter_key(ZoneNameLabels, RRFqdnLabels, Type) ->
+    ReducedName =
+        case reduce_record_labels(ZoneNameLabels, RRFqdnLabels) of
+            % Every name outside the zone shares one counter
+            false -> false;
+            ReducedLabels -> dns_domain:join(ReducedLabels)
+        end,
+    {dns_domain:join(ZoneNameLabels), ReducedName, Type}.
 
 % Write API
 %% All write operations write records with normalized names, hence reads won't need to
@@ -1449,7 +1461,7 @@ delete_records(Gen) ->
     ok.
 
 delete_zone_sync_counters(ZoneLabels) ->
-    Pattern = {{{ZoneLabels, '_', '_'}, '_'}, [], [true]},
+    Pattern = {{{dns_domain:join(ZoneLabels), '_', '_'}, '_'}, [], [true]},
     ets:select_delete(erldns_sync_counters, [Pattern]).
 
 -doc false.
@@ -1463,7 +1475,7 @@ init(noargs) ->
     ensure_gen_counter(),
     create_ets_table(erldns_zones_table, set, #zone.labels),
     create_ets_table(erldns_zone_records_typed, ordered_set),
-    create_ets_table(erldns_sync_counters, set),
+    create_ets_table(erldns_sync_counters, ordered_set),
     create_ets_table(erldns_staged_zones, set),
     {ok, #{}}.
 

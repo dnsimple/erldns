@@ -171,6 +171,7 @@ groups() ->
             delete_zone_rrset_records_zone_not_found,
             rrset_sync_counter_dname_and_trailing_dot_same_key,
             delete_zone_cleans_sync_counters,
+            delete_zone_keeps_other_zones_sync_counters,
             put_zone_keeps_sync_counters,
             rrset_changes_keep_zone_opts,
             put_rrset_sync_counter_lowers_it,
@@ -3241,6 +3242,17 @@ delete_zone_cleans_sync_counters(_) ->
         erldns_zone_cache:get_rrset_sync_counter(ZoneLabels, dns_domain:split(RRFqdn), ?DNS_TYPE_A),
         "counter should be cleaned up after zone deletion"
     ).
+
+%% Deleting a zone spares a zone below it, and one whose name starts with its own.
+delete_zone_keeps_other_zones_sync_counters(_) ->
+    ZoneName = unique_name(delete_zone_sync_others),
+    Zones = [ZoneName, <<"sub.", ZoneName/binary>>, <<ZoneName/binary, "au.">>],
+    [
+        ok = erldns_zone_cache:put_rrset_sync_counter(Zone, <<"www.", Zone/binary>>, ?DNS_TYPE_A, 7)
+     || Zone <- Zones
+    ],
+    erldns_zone_cache:delete_zone(dns_domain:split(ZoneName)),
+    ?assertEqual([0, 7, 7], [rrset_sync_counter(Zone, <<"www.", Zone/binary>>) || Zone <- Zones]).
 
 %% A reload carries no counters, so the ones already applied keep guarding the zone against older
 %% updates that arrive after it. Only deleting the zone forgets them.
