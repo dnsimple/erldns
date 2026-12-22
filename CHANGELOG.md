@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+## v13.5.4
+
+### Changed
+
+- Deleting a zone no longer reads the sync counters of every zone, and the counters take half the memory.
+
 ## v13.5.3
 
 ### Fixed
