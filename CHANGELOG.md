@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## main
 
+### Fixed
+
+- Over UDP, an EDNS payload size below 512 bytes counts as 512, not 1232.
+
 ## v13.5.4
 
 ### Changed

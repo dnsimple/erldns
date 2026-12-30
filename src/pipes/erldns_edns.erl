@@ -19,7 +19,7 @@ what the response would send back. This pipe makes it the response's:
   zone lacks with NXDOMAIN, not NOERROR.
 - A query with an EDNS version above 0 gets BADVERS, with no answer and no options, and the
   pipeline stops there (RFC 6891 §6.1.3).
-- Over UDP, the payload size is capped, see below.
+- Over UDP, the payload size is kept between 512 and 1232 bytes, see below.
 
 A query without an OPT RR gets none back (RFC 6891 §7). Any other record the query carries in its
 additional section is dropped: the response's additional records are its own.
@@ -39,9 +39,9 @@ Listing `{optional, erldns_packet_cache}` among its dependents makes the pipelin
 ## UDP payload size
 
 DNS over UDP was limited to 512 bytes per message until EDNS let clients advertise a larger UDP
-payload size in the OPT RR. Over UDP, a size below 512 bytes or above 1232 bytes is set to 1232,
-the size recommended to avoid IP fragmentation, instead of rejecting the query. The size is the
-limit at which the response is truncated.
+payload size in the OPT RR. Over UDP, a size below 512 bytes counts as 512 (RFC 6891 §6.2.3), and a
+size above 1232 bytes is set to 1232, the size recommended to avoid IP fragmentation. The size is
+the limit at which the response is truncated.
 """.
 
 -include_lib("dns_erlang/include/dns.hrl").
@@ -182,15 +182,15 @@ handle_optrr(Msg, #dns_optrr{data = Options} = OptRR, #{transport := Transport} 
     {Msg1, Opts1}.
 
 %% The query's OPT RR without its options or extended RCODE, and over UDP with the payload size
-%% capped.
+%% kept within bounds.
 -spec response_optrr(dns:optrr(), erldns_pipeline:transport()) -> dns:optrr().
 response_optrr(#dns_optrr{udp_payload_size = Size} = OptRR, Transport) ->
     Size1 = payload_size(Transport, Size),
     OptRR#dns_optrr{udp_payload_size = Size1, ext_rcode = ?DNS_ERCODE_NOERROR, data = []}.
 
 -spec payload_size(erldns_pipeline:transport(), dns:uint16()) -> dns:uint16().
-payload_size(udp, Size) when Size < ?MIN_PACKET_SIZE; ?MAX_PACKET_SIZE < Size ->
-    ?MAX_PACKET_SIZE;
+payload_size(udp, Size) ->
+    max(?MIN_PACKET_SIZE, min(Size, ?MAX_PACKET_SIZE));
 payload_size(_, Size) ->
     Size.
 

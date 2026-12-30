@@ -47,7 +47,7 @@ groups() ->
             update_options_of_the_response
         ]},
         {wire, [], [{group, udp}, {group, tcp}]},
-        {udp, [], wire_tests()},
+        {udp, [], [wire_payload_size_below_minimum_is_512 | wire_tests()]},
         {tcp, [], wire_tests()},
         {payload_size, [parallel], [
             tcp_does_nothing,
@@ -154,14 +154,20 @@ udp_replaces_if_below_minimum(_) ->
     Opts = def_opts(#{transport => udp}),
     Q = #dns_query{name = Name, type = ?DNS_TYPE_A},
     Ans = #dns_rr{name = Name, type = ?DNS_TYPE_A, data = #dns_rrdata_a{ip = {1, 2, 3, 4}}},
-    Ad = #dns_optrr{udp_payload_size = 0, dnssec = true},
-    Msg = #dns_message{
-        qc = 1, anc = 1, adc = 1, questions = [Q], answers = [Ans], additional = [Ad]
-    },
-    ?assertEqual(
-        Msg#dns_message{additional = [Ad#dns_optrr{udp_payload_size = ?MAX_PACKET_SIZE}]},
-        erldns_edns:call(Msg, Opts)
-    ).
+    [
+        begin
+            Ad = #dns_optrr{udp_payload_size = Size, dnssec = true},
+            Msg = #dns_message{
+                qc = 1, anc = 1, adc = 1, questions = [Q], answers = [Ans], additional = [Ad]
+            },
+            ?assertEqual(
+                Msg#dns_message{additional = [Ad#dns_optrr{udp_payload_size = 512}]},
+                erldns_edns:call(Msg, Opts),
+                Size
+            )
+        end
+     || Size <- [0, 1, 511, 512]
+    ].
 
 udp_replaces_if_above_maximum(_) ->
     Name = ~"example.com",
@@ -595,6 +601,28 @@ wire_unsupported_version_gets_badvers(Config) ->
         app_helper:exchange(Config, <<Prefix/binary, 1, Flags/binary, 0:16>>)
     ).
 
+%% RFC 6891 §6.2.3: a size below 512 counts as 512, so an answer that needs more is truncated.
+wire_payload_size_below_minimum_is_512(Config) ->
+    Query = wire_query(?WIRE_NAME, [], false),
+    Ask = fun(Size) ->
+        app_helper:exchange(Config, Query#dns_message{
+            questions = [#dns_query{name = ?WIRE_NAME, type = ?DNS_TYPE_TXT}],
+            additional = [#dns_optrr{udp_payload_size = Size}]
+        })
+    end,
+    [
+        ?assertMatch(
+            #dns_message{
+                tc = Truncated, additional = [#dns_optrr{udp_payload_size = ResponseSize}]
+            },
+            Ask(Size),
+            Size
+        )
+     || {Size, ResponseSize, Truncated} <- [
+            {0, 512, true}, {300, 512, true}, {512, 512, true}, {1232, 1232, false}
+        ]
+    ].
+
 %% RFC 9824 §5.1, end to end: DO and CO for a name a signed zone lacks get NXDOMAIN and CO, the
 %% NXNAME NSEC still proving it. The same query without CO keeps NOERROR, before or after the other
 %% is cached. Each transport asks its own name, so that neither is answered from the other's cache.
@@ -648,7 +676,14 @@ wire_zone() ->
     A = #dns_rr{
         name = ?WIRE_NAME, type = ?DNS_TYPE_A, ttl = 60, data = #dns_rrdata_a{ip = {192, 0, 2, 1}}
     },
-    erldns_zones:build_zone(?WIRE_ZONE, ~"digest", [soa(?WIRE_ZONE), A], []).
+    %% Too large for 512 bytes, and small enough for 1232
+    Txt = #dns_rr{
+        name = ?WIRE_NAME,
+        type = ?DNS_TYPE_TXT,
+        ttl = 60,
+        data = #dns_rrdata_txt{txt = lists:duplicate(3, binary:copy(~"a", 200))}
+    },
+    erldns_zones:build_zone(?WIRE_ZONE, ~"digest", [soa(?WIRE_ZONE), A, Txt], []).
 
 %% Signed with a throwaway P-256 key: the tests read its denials, they don't validate them.
 signed_zone() ->
